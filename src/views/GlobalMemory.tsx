@@ -1,21 +1,23 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Brain, ExternalLink, FileText, Folder, Play, Plug, RefreshCw, RotateCw, Search, Square } from "lucide-react";
+import { Brain, Download, ExternalLink, FileText, Folder, Play, Plug, RefreshCw, RotateCw, Search, Square } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AgentIcon } from "../components/AgentIcon";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { MemoryGraphView } from "../components/MemoryGraphView";
 import { SkillMarkdown } from "../components/SkillMarkdown";
 import { useMcpMutation, useMcpSnapshot } from "../hooks/useMcp";
 import { mcpError, mcpRequest, type McpAgent, type McpPreview, type McpRequest } from "../lib/mcp";
 import {
-  MEMORY_ROOT, OPENCODE_GO_MODELS, OPENVIKING_MCP_NAME, memoryApi, memoryRequest,
-  type MemoryConfigUpdate, type MemoryDirectoryEntry, type MemoryRequest, type MemorySearchHit,
+  MEMORY_ROOT, OPENCODE_GO_MODELS, OPENVIKING_MCP_NAME, memoryApi, memoryRequest, normalizeMemoryUri,
+  type MemoryConfigUpdate, type MemoryDirectoryEntry, type MemoryHistoryImportResult, type MemoryRequest, type MemorySearchHit,
   type MemorySearchResult, type MemorySnapshot, type MemoryTestResult,
 } from "../lib/memory";
 import { cn } from "../utils";
 import { canConfigureMcpAgent, isVisibleMcpAgent, McpStatusBadge } from "./mcpShared";
 
-const tabs = ["studio", "explorer", "config"] as const;
+const tabs = ["studio", "graph", "explorer", "config"] as const;
 const roots = [
   { uri: MEMORY_ROOT, label: "memory.memories" },
   { uri: "viking://resources", label: "memory.resources" },
@@ -29,6 +31,11 @@ const badge = "rounded-full border px-2 py-0.5 text-[11px] font-medium";
 const green = "border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400";
 const neutral = "border-border bg-surface-hover text-muted";
 const errorText = "break-words text-[13px] text-red-600 dark:text-red-400";
+type ExplorerTarget = { uri: string; isDir: boolean };
+
+const importSourceNames = new Map([
+  ["codex", "Codex"], ["claude", "Claude Code"], ["codebuddy", "CodeBuddy"], ["workbuddy", "WorkBuddy"],
+]);
 
 function agentServer(agent: McpAgent) {
   return agent.servers.find(({ name }) => name === OPENVIKING_MCP_NAME);
@@ -53,6 +60,11 @@ export function GlobalMemory() {
   const [pending, setPending] = useState(false);
   const serviceBusy = useRef(false);
   const [studioReload, setStudioReload] = useState(0);
+  const [memoryRevision, setMemoryRevision] = useState(0);
+  const [explorerTarget, setExplorerTarget] = useState<ExplorerTarget>();
+  const [importPreview, setImportPreview] = useState<MemoryHistoryImportResult | null>(null);
+  const [importPhase, setImportPhase] = useState<"preview" | "execute" | null>(null);
+  const importBusy = useRef(false);
   const [draft, setDraft] = useState<MemoryConfigUpdate | null>(null);
   const [modelResult, setModelResult] = useState<MemoryTestResult | null>(null);
   const { data: mcp, error: mcpErrorText, refresh: refreshMcp } = useMcpSnapshot();
@@ -104,6 +116,49 @@ export function GlobalMemory() {
     } finally {
       serviceBusy.current = false;
       setPending(false);
+    }
+  }
+
+  async function previewHistory() {
+    if (importBusy.current || serviceBusy.current || !snapshot?.running) return;
+    importBusy.current = true;
+    setImportPhase("preview");
+    try {
+      const result = await memoryRequest<MemoryHistoryImportResult>({ action: "import_history", dry_run: true });
+      if (Object.values(result.discovered).some((count) => count > 0)) setImportPreview(result);
+      else if (result.failed_items) toast.error(t("memory.importHistoryPreviewFailed"));
+      else toast.success(t("memory.importHistoryEmpty"));
+    } catch (error) {
+      toast.error(t("memory.importHistoryPreviewFailed"), { description: mcpError(error) });
+    } finally {
+      importBusy.current = false;
+      setImportPhase(null);
+    }
+  }
+
+  async function executeHistory() {
+    if (importBusy.current) return;
+    importBusy.current = true;
+    setImportPhase("execute");
+    try {
+      const result = await memoryRequest<MemoryHistoryImportResult>({
+        action: "import_history", dry_run: false, no_commit: false,
+      });
+      const details = [
+        t("memory.importHistoryImported", { count: result.imported_resources }),
+        t("memory.importHistoryCommitted", { count: result.committed_chunks }),
+        t("memory.importHistorySkipped", { count: result.skipped_cached + result.skipped_noise }),
+        result.failed_items > 0 && t("memory.importHistoryFailedCount", { count: result.failed_items }),
+      ].filter(Boolean).join(" · ");
+      if (result.failed_items) {
+        toast.error(t(result.imported_resources || result.committed_chunks ? "memory.importHistoryPartial" : "memory.importHistoryFailed"), { description: details });
+      } else toast.success(t("memory.importHistoryDone"), { description: details });
+    } catch (error) {
+      toast.error(t("memory.importHistoryFailed"), { description: mcpError(error) });
+    } finally {
+      setMemoryRevision((value) => value + 1);
+      setImportPhase(null);
+      importBusy.current = false;
     }
   }
 
@@ -161,6 +216,7 @@ export function GlobalMemory() {
   }
 
   const busy = syncing || mutation.busy;
+  const servicePending = pending || importPhase !== null || importPreview !== null;
   const canSync = Boolean(snapshot && available.length && !busy && !pending);
   const canStart = Boolean(snapshot?.installed && !pending && !snapshot.error);
   const openStudio = () => {
@@ -170,6 +226,10 @@ export function GlobalMemory() {
     void serviceAction({ action: "snapshot" });
     void refreshMcp();
   };
+  function selectTab(item: (typeof tabs)[number]) {
+    if (item === "explorer" && tab !== "explorer") setExplorerTarget(undefined);
+    setTab(item);
+  }
 
   return <div className="app-page min-w-0 gap-4">
     <header className="app-page-header flex flex-wrap items-center justify-between gap-3">
@@ -183,12 +243,12 @@ export function GlobalMemory() {
         {mcp && <span className={cn(badge, neutral)} role="status">{t("memory.coverage", { present: covered, total: available.length })}</span>}
       </div>
       <div className="flex flex-wrap gap-2">
-        <button className={primary} disabled={snapshot?.running ? pending : !canStart}
+        <button className={primary} disabled={snapshot?.running ? servicePending : !canStart}
           onClick={() => void serviceAction({ action: snapshot?.running ? "stop" : "start" })}>
           {snapshot?.running ? <Square className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           {t(snapshot?.running ? "memory.stop" : "memory.start")}
         </button>
-        {snapshot?.running && <button className={secondary} disabled={pending}
+        {snapshot?.running && <button className={secondary} disabled={servicePending}
           onClick={() => void serviceAction({ action: "restart" })}>
           <RotateCw className="h-4 w-4" />{t("memory.restart")}
         </button>}
@@ -198,6 +258,9 @@ export function GlobalMemory() {
         <button className={secondary} disabled={!snapshot?.running} onClick={openStudio}>
           <ExternalLink className="h-4 w-4" />{t("memory.openStudio")}
         </button>
+        <button className={secondary} disabled={!snapshot?.running || servicePending} onClick={() => void previewHistory()}>
+          <Download className="h-4 w-4" />{t("memory.importHistory")}
+        </button>
         <button className={secondary} disabled={pending} onClick={refresh}>
           <RefreshCw className="h-4 w-4" />{t("mcp.refresh")}
         </button>
@@ -206,9 +269,24 @@ export function GlobalMemory() {
     <nav className="app-segmented app-toolbar-segmented w-fit max-w-full overflow-x-auto" aria-label={t("memory.title")}>
       {tabs.map((item) => <button key={item} aria-pressed={tab === item}
         className={cn("app-segmented-button whitespace-nowrap", tab === item && "app-segmented-button-active")}
-        onClick={() => setTab(item)}>{t(`memory.${item}`)}</button>)}
+        onClick={() => selectTab(item)}>{t(`memory.${item}`)}</button>)}
     </nav>
     {pending && <p role="status" className="text-[13px] text-muted">{t("memory.working")}</p>}
+    {importPhase && <p role="status" className="text-[13px] text-muted">
+      {t(importPhase === "preview" ? "memory.importHistoryScanning" : "memory.importHistoryRunning")}
+    </p>}
+    <ConfirmDialog open={importPreview !== null} title={t("memory.importHistory")}
+      message={t("memory.importHistoryConfirmDescription")} tone="warning" lockWhileRunning
+      details={importPreview ? [
+        ...Object.entries(importPreview.discovered).map(([source, count]) => t(
+          source === "codex" || source === "claude" ? "memory.importHistoryDiscovered" : "memory.importHistoryDiscoveredFiles",
+          { source: importSourceNames.get(source) ?? source, count },
+        )),
+        importPreview.planned_resources != null && importPreview.planned_chunks != null
+          ? t("memory.importHistoryPlan", { resources: importPreview.planned_resources, chunks: importPreview.planned_chunks }) : "",
+        importPreview.failed_items > 0 ? t("memory.importHistoryScanFailures", { count: importPreview.failed_items }) : "",
+      ].filter(Boolean) : undefined}
+      confirmLabel={t("memory.importHistoryConfirm")} onClose={() => setImportPreview(null)} onConfirm={executeHistory} />
     {serviceError && <p role="alert" className={errorText}>{serviceError}</p>}
     {snapshot?.error && <p role="alert" className={errorText}>{t(`memory.${snapshot.error}`)}</p>}
     {!snapshot && !serviceError && <p role="status" className="text-[13px] text-muted">{t("memory.loading")}</p>}
@@ -226,8 +304,14 @@ export function GlobalMemory() {
           className="h-full w-full border-0 bg-surface" />
       </div>
     </> : <ServicePrompt canStart={canStart} onStart={() => void serviceAction({ action: "start" })} />)}
+    {snapshot && tab === "graph" && (snapshot.running
+      ? <MemoryGraphView key={snapshot.port} revision={memoryRevision} onOpenInExplorer={(uri, isDir) => {
+        setExplorerTarget({ uri, isDir });
+        setTab("explorer");
+      }} />
+      : <ServicePrompt canStart={canStart} onStart={() => void serviceAction({ action: "start" })} />)}
     {snapshot && tab === "explorer" && (snapshot.running
-      ? <MemoryExplorer key={snapshot.port} />
+      ? <MemoryExplorer key={snapshot.port} target={explorerTarget} refreshRevision={memoryRevision} />
       : <ServicePrompt canStart={canStart} onStart={() => void serviceAction({ action: "start" })} />)}
     {tab === "config" && <>
       <section className="app-panel space-y-3 p-4">
@@ -260,7 +344,7 @@ export function GlobalMemory() {
         </div>
       </section>
       {snapshot && <MemorySettings snapshot={snapshot} config={draft ?? snapshot.config} dirty={draft !== null}
-        pending={pending} result={modelResult} onChange={setDraft}
+        pending={servicePending} result={modelResult} onChange={setDraft}
         onSave={(config) => void serviceAction({ action: "save_config", config })}
         onTest={() => void serviceAction({ action: "test_models" })} />}
     </>}
@@ -329,17 +413,30 @@ function MemorySettings({ snapshot, config, dirty, pending, result, onChange, on
   </section>;
 }
 
-function MemoryExplorer() {
+function explorerLocation(target?: ExplorerTarget) {
+  if (!target) return { directory: MEMORY_ROOT, ancestors: [] };
+  const uri = normalizeMemoryUri(target.uri);
+  const directory = target.isDir ? uri : uri.slice(0, uri.lastIndexOf("/"));
+  const root = roots.find((entry) => directory === entry.uri || directory.startsWith(entry.uri + "/"))?.uri;
+  if (!root || directory === root) return { directory, ancestors: [] };
+  const segments = directory.slice(root.length + 1).split("/");
+  const ancestors = segments.map((_, index) => index ? root + "/" + segments.slice(0, index).join("/") : root);
+  return { directory, ancestors };
+}
+
+function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; refreshRevision: number }) {
   const { t } = useTranslation();
-  const [directory, setDirectory] = useState(MEMORY_ROOT);
-  const [ancestors, setAncestors] = useState<string[]>([]);
+  const [directory, setDirectory] = useState(() => explorerLocation(target).directory);
+  const [ancestors, setAncestors] = useState(() => explorerLocation(target).ancestors);
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState("");
   const [search, setSearch] = useState<{ query: string; scope: string } | null>(null);
   const [list, setList] = useState<{ entries?: MemoryDirectoryEntry[]; hits?: MemorySearchHit[]; more?: boolean; error?: string } | null>(null);
-  const [file, setFile] = useState<{ uri: string; level: "read" | "abstract" | "overview" } | null>(null);
+  const [file, setFile] = useState<{ uri: string; level: "read" | "abstract" | "overview" } | null>(
+    () => target && !target.isDir ? { uri: target.uri, level: "read" } : null,
+  );
   const [content, setContent] = useState<{ text?: string; error?: string } | null>(null);
   const [noteKind, setNoteKind] = useState<"memory" | "session">("memory");
   const [title, setTitle] = useState("");
@@ -370,7 +467,7 @@ function MemoryExplorer() {
     };
     void load();
     return () => { active = false; };
-  }, [directory, offset, revision, search]);
+  }, [directory, offset, revision, refreshRevision, search]);
 
   useEffect(() => {
     if (!file) return;
@@ -385,7 +482,7 @@ function MemoryExplorer() {
     };
     void read();
     return () => { active = false; };
-  }, [file]);
+  }, [file, refreshRevision]);
 
   function browse(uri: string, nextOffset = 0, parents: string[] = []) {
     setList(null);

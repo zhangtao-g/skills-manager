@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{Read, Seek, SeekFrom, Write},
     net::{SocketAddr, TcpStream},
@@ -18,6 +19,7 @@ const DEFAULT_PORT: u16 = 1933;
 const INTERVAL: Duration = Duration::from_millis(400);
 const REQUIRED_BYPASS: &str = "10.200.20.8,127.0.0.1,localhost,::1";
 static SERVICE: Mutex<Service> = Mutex::new(Service { child: None });
+static HISTORY_IMPORT: Mutex<()> = Mutex::new(());
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -30,6 +32,12 @@ pub enum Request {
         config: MemoryConfig,
     },
     TestModels,
+    ImportHistory {
+        dry_run: Option<bool>,
+        limit: Option<u32>,
+        no_commit: Option<bool>,
+        sources: Option<String>,
+    },
     Api {
         method: String,
         path: String,
@@ -833,6 +841,118 @@ fn test_models(runtime: &Runtime) -> Result<Value> {
     )
 }
 
+fn validate_history_sources(sources: &str) -> Result<()> {
+    ensure!(
+        sources.split(',').all(|source| {
+            !source.is_empty() && source.bytes().all(|byte| byte.is_ascii_lowercase())
+        }),
+        "History sources must be comma-separated lowercase names"
+    );
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+struct HistoryImportSummary {
+    ok: bool,
+    dry_run: bool,
+    discovered: BTreeMap<String, u64>,
+    planned_resources: Option<u64>,
+    planned_chunks: Option<u64>,
+    imported_resources: u64,
+    committed_chunks: u64,
+    skipped_noise: u64,
+    skipped_cached: u64,
+    failed_items: u64,
+}
+
+fn parse_history_summary(
+    output: &[u8],
+    dry_run: bool,
+    success: bool,
+) -> Result<HistoryImportSummary> {
+    let invalid = || anyhow!("Unexpected OpenViking history import summary");
+    let mut summary: HistoryImportSummary =
+        serde_json::from_slice(output).map_err(|_| invalid())?;
+    ensure!(
+        summary.dry_run == dry_run
+            && summary.ok == success
+            && summary.ok == (summary.failed_items == 0),
+        invalid()
+    );
+    // The importer may include private history or credentials in its diagnostics.
+    // Only return counters and the supported source names.
+    summary.discovered.retain(|source, _| {
+        matches!(
+            source.as_str(),
+            "codex" | "claude" | "workbuddy" | "codebuddy"
+        )
+    });
+    ensure!(!summary.discovered.is_empty(), invalid());
+    Ok(summary)
+}
+
+fn import_history(
+    runtime: &Runtime,
+    port: u16,
+    dry_run: bool,
+    limit: Option<u32>,
+    no_commit: bool,
+    sources: Option<String>,
+) -> Result<Value> {
+    if let Some(sources) = &sources {
+        validate_history_sources(sources)?;
+    }
+    let _import = HISTORY_IMPORT
+        .try_lock()
+        .map_err(|_| anyhow!("An OpenViking history import is already running"))?;
+    let script = runtime.dir.join("scripts/import_history.py");
+    ensure!(
+        script.is_file(),
+        "OpenViking history import script is missing (scripts/import_history.py)"
+    );
+    ensure!(
+        runtime.python.is_file(),
+        "OpenViking Python executable is missing"
+    );
+    let mut output = tempfile::tempfile().context("Could not capture history import output")?;
+    let mut command = runtime.command(&runtime.python);
+    command
+        .arg(script)
+        .arg("--json")
+        .arg("--server")
+        .arg(base_url(port))
+        .env("PYTHONIOENCODING", "utf-8")
+        .stdout(output.try_clone()?);
+    if dry_run {
+        command.arg("--dry-run");
+    }
+    if let Some(limit) = limit {
+        command.args(["--limit", &limit.to_string()]);
+    }
+    if no_commit {
+        command.arg("--no-commit");
+    }
+    if let Some(sources) = sources {
+        command.args(["--sources", &sources]);
+    }
+    // The command runs on Tauri's blocking pool. Script output may contain history
+    // or credentials, so only return validated counts or a fixed error message.
+    let status = command
+        .status()
+        .context("Could not run the OpenViking history importer")?;
+    const MAX_SUMMARY_BYTES: u64 = 1024 * 1024;
+    ensure!(
+        output.metadata()?.len() <= MAX_SUMMARY_BYTES,
+        "OpenViking history summary is too large"
+    );
+    output.rewind()?;
+    let mut bytes = Vec::new();
+    output.take(MAX_SUMMARY_BYTES).read_to_end(&mut bytes)?;
+    let summary = parse_history_summary(&bytes, dry_run, status.success())
+        .with_context(|| format!("OpenViking history importer returned {status}"))?;
+    Ok(serde_json::to_value(summary)?)
+}
+
 fn valid_api_request(method: &str, path: &str) -> bool {
     if !path.starts_with("/api/v1/") && path != "/health" {
         return false;
@@ -846,6 +966,7 @@ fn valid_api_request(method: &str, path: &str) -> bool {
             "GET",
             "/health"
             | "/api/v1/fs/ls"
+            | "/api/v1/fs/tree"
             | "/api/v1/content/read"
             | "/api/v1/content/abstract"
             | "/api/v1/content/overview"
@@ -976,6 +1097,23 @@ pub fn execute(request: Request) -> Result<Value> {
             config = MemoryConfig::summarize(&read_config(&runtime.config)?, &runtime.dir);
         }
         Request::TestModels => return test_models(&runtime),
+        Request::ImportHistory {
+            dry_run,
+            limit,
+            no_commit,
+            sources,
+        } => {
+            let port = service.active_port(&runtime, config.port, &client);
+            drop(service);
+            return import_history(
+                &runtime,
+                port,
+                dry_run.unwrap_or_default(),
+                limit,
+                no_commit.unwrap_or_default(),
+                sources,
+            );
+        }
         Request::Api { method, path, body } => {
             let port = service.active_port(&runtime, config.port, &client);
             drop(service);
@@ -1107,11 +1245,85 @@ mod tests {
     }
 
     #[test]
+    fn history_import_request_accepts_optional_flags_and_validates_sources() {
+        let request: Request = serde_json::from_value(json!({
+            "action": "import_history", "dry_run": true, "limit": 12,
+            "no_commit": true, "sources": "codex,claude,workbuddy",
+        }))
+        .unwrap();
+        let Request::ImportHistory {
+            dry_run: Some(true),
+            limit: Some(12),
+            no_commit: Some(true),
+            sources: Some(sources),
+        } = request
+        else {
+            panic!("history import flags did not deserialize");
+        };
+        assert!(validate_history_sources(&sources).is_ok());
+        for source in [
+            "",
+            "codex,",
+            "codex,,claude",
+            "codex --json",
+            "Codex",
+            "codebuddy1",
+        ] {
+            assert!(validate_history_sources(source).is_err());
+        }
+        assert!(matches!(
+            serde_json::from_value::<Request>(json!({"action": "import_history"})).unwrap(),
+            Request::ImportHistory {
+                dry_run: None,
+                limit: None,
+                no_commit: None,
+                sources: None
+            }
+        ));
+    }
+
+    #[test]
+    fn history_import_summary_only_exposes_counts() {
+        let mut raw = json!({
+            "ok": true, "dry_run": true, "discovered": { "codex": 2, "claude": 3, "hidden": 1 },
+            "planned_resources": 4, "planned_chunks": 5, "imported_resources": 0,
+            "committed_chunks": 0, "skipped_noise": 1, "skipped_cached": 0, "failed_items": 0,
+            "errors": ["token=hidden"]
+        });
+        let preview = parse_history_summary(raw.to_string().as_bytes(), true, true).unwrap();
+        assert_eq!(preview.planned_resources, Some(4));
+        assert_eq!(preview.discovered["codex"], 2);
+        assert!(!serde_json::to_string(&preview).unwrap().contains("hidden"));
+        raw["ok"] = false.into();
+        raw["dry_run"] = false.into();
+        raw["imported_resources"] = 3.into();
+        raw["failed_items"] = 1.into();
+        let result = parse_history_summary(raw.to_string().as_bytes(), false, false).unwrap();
+        assert_eq!(result.imported_resources, 3);
+        assert_eq!(result.failed_items, 1);
+        for output in [
+            raw.to_string().as_bytes(),
+            br#"{"status":"error","message":"token=hidden"}"#,
+            b"invalid JSON with a token=hidden",
+        ] {
+            let error = parse_history_summary(output, true, true)
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(!error.contains("hidden"));
+        }
+    }
+
+    #[test]
     fn api_only_accepts_supported_loopback_routes() {
         assert!(valid_api_request("GET", "/health"));
         assert!(valid_api_request(
             "GET",
             "/api/v1/fs/ls?uri=viking%3A%2F%2Fresources"
+        ));
+        assert!(valid_api_request(
+            "GET",
+            "/api/v1/fs/tree?uri=viking%3A%2F%2Fresources"
         ));
         assert!(valid_api_request(
             "POST",

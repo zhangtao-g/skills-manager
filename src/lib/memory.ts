@@ -15,6 +15,11 @@ export const OPENVIKING_MCP_NAME = "openviking";
 // OpenViking resolves the home alias to the current user's memory namespace.
 export const MEMORY_ROOT = "viking://~/memories";
 
+export function normalizeMemoryUri(uri: string) {
+  return uri.trim().replace(/\/+$/, "")
+    .replace(/^viking:\/\/user\/[^/]+(?=\/memories(?:\/|$))/, "viking://~");
+}
+
 export interface MemoryConfigSummary {
   vlm_provider: string;
   vlm_model: string;
@@ -74,9 +79,21 @@ export interface MemorySearchResult {
   skills: MemorySearchHit[];
 }
 
+export interface MemoryHistoryImportResult {
+  discovered: Record<string, number>;
+  planned_resources: number | null;
+  planned_chunks: number | null;
+  imported_resources: number;
+  committed_chunks: number;
+  skipped_noise: number;
+  skipped_cached: number;
+  failed_items: number;
+}
+
 export type MemoryRequest =
   | { action: "snapshot" | "start" | "stop" | "restart" | "test_models" }
   | { action: "save_config"; config: MemoryConfigUpdate }
+  | { action: "import_history"; dry_run: boolean; limit?: number; no_commit?: boolean; sources?: string }
   | { action: "api"; method: "GET" | "POST"; path: string; body?: Record<string, unknown> };
 
 export function memoryRequest<T>(request: MemoryRequest): Promise<T> {
