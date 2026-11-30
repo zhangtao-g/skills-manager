@@ -18,6 +18,7 @@ import { Backup } from "./views/Backup";
 import { McpManager } from "./views/McpManager";
 import { McpInstall } from "./views/McpInstall";
 import { McpBackup } from "./views/McpBackup";
+import { GlobalMemory } from "./views/GlobalMemory";
 import { McpTabs } from "./views/mcpShared";
 
 function LibraryPage() {
@@ -84,6 +85,7 @@ function App() {
               <Route path="/global-workspace/:agentKey?" element={<WorkspacePage config={CODING_WORKSPACE_CONFIG} />} />
               <Route path="/lobster-workspace/:agentKey?" element={<WorkspacePage config={LOBSTER_WORKSPACE_CONFIG} />} />
               <Route path="/install" element={<InstallPage />} />
+              <Route path="/memory" element={<GlobalMemory />} />
               <Route path="/backup" element={<BackupPage />} />
               <Route path="/project/:id" element={<ProjectPage />} />
               <Route path="/settings" element={<Settings />} />

@@ -17,6 +17,7 @@ import {
   ChevronDown,
   ChevronRight,
   Plug,
+  Brain,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -177,6 +178,7 @@ export function Sidebar() {
     { name: t("sidebar.mySkills"), path: "/my-skills", icon: Layers },
     { name: t("mcp.library"), path: "/mcp", icon: Plug },
     { name: t("sidebar.installSkills"), path: "/install", icon: Download },
+    { name: t("sidebar.globalMemory"), path: "/memory", icon: Brain },
     { name: t("sidebar.backup"), path: "/backup", icon: CloudUpload },
   ];
   const workspaceQuery = new URLSearchParams(location.search).get("view") === "mcp" ? "?view=mcp" : "";

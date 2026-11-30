@@ -5,6 +5,7 @@ import {
   Search,
   Layers,
   Download,
+  Brain,
   Settings as SettingsIcon,
   FolderOpen,
   Folder,
@@ -161,6 +162,13 @@ export function CommandPalette() {
         label: t("sidebar.installSkills"),
         icon: <Download className="h-3.5 w-3.5" />,
         run: () => navigate("/install"),
+      },
+      {
+        id: "action:global-memory",
+        kind: "action",
+        label: t("sidebar.globalMemory"),
+        icon: <Brain className="h-3.5 w-3.5" />,
+        run: () => navigate("/memory"),
       },
       {
         id: "action:mcp-library",

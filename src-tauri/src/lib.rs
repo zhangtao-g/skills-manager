@@ -1001,6 +1001,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::mcp::mcp_request,
+            commands::memory::memory_request,
             commands::mcp::mcp_registry,
             // Tools
             commands::tools::get_tool_status,
