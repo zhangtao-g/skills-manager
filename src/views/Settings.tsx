@@ -53,7 +53,7 @@ import { listen } from "@tauri-apps/api/event";
 import { writeText as clipboardWriteText } from "@tauri-apps/plugin-clipboard-manager";
 import { check as checkUpdater } from "@tauri-apps/plugin-updater";
 import { open as dialogOpen, confirm as dialogConfirm } from "@tauri-apps/plugin-dialog";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { cn, compactHomePath } from "../utils";
 import { useApp } from "../context/AppContext";
 import { useThemeContext } from "../context/ThemeContext";
@@ -1081,6 +1081,7 @@ export function Settings() {
               </h2>
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <Link className="text-[13px] font-medium text-accent hover:text-accent-light" to="/mcp">{t("mcp.clients")}</Link>
               <button
                 onClick={() => setShowAddCustom(true)}
                 className="flex items-center gap-1 text-[13px] text-accent hover:text-accent-light transition-colors font-medium outline-none"

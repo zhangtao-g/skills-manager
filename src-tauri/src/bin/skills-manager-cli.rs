@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use app_lib::commands::{
 };
 use app_lib::core::{
     app_state, audit_log::AuditDraft, central_repo, error::AppError, git_backup, git_fetcher,
-    installer, merge, repo_lock::RepoLock, scenario_service, skill_metadata,
+    installer, mcp, merge, repo_lock::RepoLock, scenario_service, skill_metadata,
     skill_store::SkillStore, skillssh_api, sync_engine, sync_metadata, tool_adapters, tool_service,
     well_known,
 };
@@ -33,10 +34,34 @@ enum Commands {
     #[command(name = "agents", visible_alias = "tools")]
     Tools(ToolsArgs),
     Skills(SkillsArgs),
+    /// Manage the MCP library and client configuration
+    Mcp(McpArgs),
     #[command(alias = "scenarios")]
     Presets(PresetArgs),
     Git(GitArgs),
     Projects(ProjectsArgs),
+}
+
+#[derive(Args, Debug)]
+struct McpArgs {
+    #[arg(long, global = true)]
+    project: Option<String>,
+    #[command(subcommand)]
+    command: McpCommand,
+}
+
+#[derive(Subcommand, Debug)]
+enum McpCommand {
+    /// List library entries and client configuration status
+    List,
+    /// Import a client configuration file into the library
+    Import {
+        path: PathBuf,
+        #[arg(long, default_value = "standard")]
+        format: String,
+    },
+    /// Apply a structured MCP request supplied on standard input
+    Execute,
 }
 
 #[derive(Args, Debug)]
@@ -822,10 +847,30 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Commands::Repo(args) => run_repo(args, &store, cli.json),
         Commands::Tools(args) => run_tools(args, &store, cli.json),
         Commands::Skills(args) => run_skills(args, &store, cli.json),
+        Commands::Mcp(args) => run_mcp(args, &store, cli.json),
         Commands::Presets(args) => run_presets(args, &store, cli.json),
         Commands::Git(args) => run_git(args, &store, cli.skills_root.is_some(), cli.json),
         Commands::Projects(args) => run_projects(args, &store, cli.json),
     }
+}
+
+fn run_mcp(args: McpArgs, store: &SkillStore, json: bool) -> anyhow::Result<()> {
+    let project = args.project.as_deref().map(|reference| resolve_project(store, reference)).transpose()?;
+    let request = match args.command {
+        McpCommand::List => mcp::Request::Snapshot,
+        McpCommand::Import { path, format } => mcp::Request::ImportText {
+            text: std::fs::read_to_string(path).context("Could not read the MCP configuration file")?,
+            format: Some(format),
+        },
+        McpCommand::Execute => {
+            let mut data = String::new();
+            std::io::stdin().read_to_string(&mut data)?;
+            serde_json::from_str(data.trim_start_matches('\u{feff}')).context("Invalid MCP request")?
+        }
+    };
+    let result = mcp::execute(store, project.as_ref().map(|item| item.id.as_str()), request)?;
+    print_json(&result, json);
+    Ok(())
 }
 
 // ── repo ──────────────────────────────────────────────────────────────────

@@ -161,6 +161,41 @@
     @apply inline-flex items-center justify-center gap-2 rounded-lg border border-border-subtle bg-surface px-4 py-2.5 text-[13px] font-medium text-secondary transition-colors outline-none hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50;
   }
 
+  .app-button-ghost {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium text-muted transition-colors outline-none hover:bg-surface-hover hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent;
+  }
+
+  .app-icon-button {
+    @apply inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted transition-colors outline-none hover:bg-surface-hover hover:text-primary disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent;
+  }
+
+  .app-button-sm {
+    @apply inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-surface px-2.5 text-[12px] font-medium text-secondary transition-colors outline-none hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent;
+  }
+
+  .app-button-primary-sm {
+    @apply inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-accent-border bg-accent-dark px-2.5 text-[12px] font-medium text-white transition-colors outline-none hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent;
+  }
+
+  .app-file-trigger {
+    @apply inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-border-subtle bg-surface px-3 text-[13px] font-medium text-secondary transition-colors hover:bg-surface-hover hover:text-primary focus-within:ring-2 focus-within:ring-accent;
+  }
+
+  /* Fit the shared detail sheet to the MCP editor and keep its backdrop. */
+  .absolute.inset-0:has(> .overflow-y-auto .mcp-detail-content) {
+    @apply left-auto w-full max-w-2xl shadow-2xl;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .absolute.inset-0:has(> .overflow-y-auto .mcp-detail-content) {
+      animation: mcp-detail-enter 180ms ease-out;
+    }
+  }
+
+  @keyframes mcp-detail-enter {
+    from { transform: translateX(100%); }
+  }
+
   .app-badge {
     @apply inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-hover px-2.5 py-1 text-[12px] font-medium text-tertiary;
   }

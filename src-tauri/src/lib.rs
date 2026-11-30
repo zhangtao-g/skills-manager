@@ -1000,6 +1000,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::mcp::mcp_request,
+            commands::mcp::mcp_registry,
             // Tools
             commands::tools::get_tool_status,
             commands::tools::set_tool_enabled,

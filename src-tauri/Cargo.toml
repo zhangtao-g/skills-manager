@@ -43,6 +43,9 @@ anyhow = "1.0"
 chrono = "0.4"
 gethostname = "1"
 serde_yaml = "0.9"
+jsonc-parser = { version = "0.32.1", features = ["cst", "serde"] }
+toml_edit = { version = "0.23", features = ["serde"] }
+yaml-edit = "0.2.3"
 git2 = { version = "0.19", features = ["vendored-openssl"] }
 tokio = { version = "1", features = ["full"] }
 regex = "1"
@@ -52,6 +55,7 @@ zip = "2"
 tempfile = "3.26.0"
 semver = "1"
 aes-gcm = "0.10"
+pbkdf2 = "0.12"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
 rand = "0.8"
 image = { version = "0.25", default-features = false, features = ["png"] }

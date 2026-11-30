@@ -16,11 +16,14 @@ import {
   Link2,
   ChevronDown,
   ChevronRight,
+  Plug,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { cn } from "../utils";
 import { useApp } from "../context/AppContext";
+import { useMcpSnapshot } from "../hooks/useMcp";
+import { countActiveAgentMcps } from "../views/mcpShared";
 import { CreatePresetDialog } from "./CreatePresetDialog";
 import { RenamePresetDialog } from "./RenamePresetDialog";
 import { AddProjectDialog } from "./AddProjectDialog";
@@ -50,6 +53,7 @@ export function Sidebar() {
   const location = useLocation();
   const navigate = useNavigate();
   const { presets, viewedPreset, setViewedPresetId, closeSkillDetail, refreshPresets, refreshManagedSkills, projects, refreshProjects, tools, managedSkills, appUpdate } = useApp();
+  const { data: mcpSnapshot } = useMcpSnapshot();
   const [showCreate, setShowCreate] = useState(false);
   const [showAddProject, setShowAddProject] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{ id: string; name: string; icon?: string | null; description?: string | null } | null>(null);
@@ -84,6 +88,9 @@ export function Sidebar() {
     }
     return map;
   }, [installedTools, managedSkills]);
+  const globalMcpsByAgent = useMemo(() => Object.fromEntries(
+    mcpSnapshot?.agents.map((agent) => [agent.key, countActiveAgentMcps(agent)]) ?? []
+  ), [mcpSnapshot]);
 
   useEffect(() => { setOrderedPresets(presets); }, [presets]);
   useEffect(() => { setOrderedProjects(projects); }, [projects]);
@@ -168,14 +175,16 @@ export function Sidebar() {
   const NAV_ITEMS = [
     { name: t("sidebar.dashboard"), path: "/", icon: LayoutDashboard },
     { name: t("sidebar.mySkills"), path: "/my-skills", icon: Layers },
+    { name: t("mcp.library"), path: "/mcp", icon: Plug },
     { name: t("sidebar.installSkills"), path: "/install", icon: Download },
     { name: t("sidebar.backup"), path: "/backup", icon: CloudUpload },
   ];
+  const workspaceQuery = new URLSearchParams(location.search).get("view") === "mcp" ? "?view=mcp" : "";
 
   const handleSwitchPreset = (id: string) => {
     closeSkillDetail();
     setViewedPresetId(id);
-    if (location.pathname !== "/my-skills") {
+    if (location.pathname !== "/my-skills" && location.pathname !== "/mcp") {
       navigate("/my-skills");
     }
   };
@@ -276,7 +285,7 @@ export function Sidebar() {
               const isActive = location.pathname === group.basePath;
               return (
                 <Link
-                  to={group.basePath}
+                  to={group.basePath + workspaceQuery}
                   className={cn(
                     "mb-0.5 flex items-center gap-2 px-2.5 py-[7px] rounded-md text-[14px] leading-5 transition-colors outline-none",
                     isActive
@@ -309,6 +318,9 @@ export function Sidebar() {
                     >
                       {group.tools.map((tool, index) => {
                         const skillCount = globalSkillsByAgent[tool.key] ?? 0;
+                        const mcpCount = globalMcpsByAgent[tool.key] ?? 0;
+                        const skillCountLabel = t("sidebar.agentSkillCount", { count: skillCount });
+                        const mcpCountLabel = t("sidebar.agentMcpCount", { count: mcpCount });
                         const isActive = location.pathname === `${group.basePath}/${tool.key}`;
                         return (
                           <Draggable key={tool.key} draggableId={tool.key} index={index}>
@@ -322,7 +334,7 @@ export function Sidebar() {
                                 )}
                               >
                                 <button
-                                  onClick={() => navigate(`${group.basePath}/${tool.key}`)}
+                                  onClick={() => navigate(`${group.basePath}/${tool.key}${workspaceQuery}`)}
                                   className={cn(
                                     "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[7px] text-left text-[14px] leading-5 outline-none",
                                     isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"
@@ -337,16 +349,24 @@ export function Sidebar() {
                                     )}
                                   />
                                   <span className="flex-1 truncate">{tool.display_name}</span>
-                                  <span className="ml-auto flex h-[18px] w-[32px] shrink-0 items-center justify-end group-hover:hidden">
-                                    {skillCount > 0 && (
-                                      <span className={cn(
-                                        "min-w-[18px] rounded-full px-1.5 text-center text-[12px] font-medium leading-[18px] tabular-nums",
-                                        isActive ? "bg-accent-bg text-accent-light" : "bg-surface-hover text-muted"
-                                      )}>
+                                  {(skillCount > 0 || mcpCount > 0) && (
+                                    <span className="ml-auto flex h-[18px] shrink-0 items-center gap-1 group-hover:hidden">
+                                      <span role="img" title={skillCountLabel} aria-label={skillCountLabel}
+                                        className={cn(
+                                          "min-w-[18px] rounded-full px-1.5 text-center text-[11px] font-medium leading-[18px] tabular-nums",
+                                          isActive ? "bg-accent-bg text-accent-light" : "bg-surface-hover text-muted ring-1 ring-inset ring-border"
+                                        )}>
                                         {skillCount}
                                       </span>
-                                    )}
-                                  </span>
+                                      <span role="img" title={mcpCountLabel} aria-label={mcpCountLabel}
+                                        className={cn(
+                                          "min-w-[18px] rounded-full px-1.5 text-center text-[11px] font-medium leading-[18px] tabular-nums",
+                                          isActive ? "border border-sky-500/30 bg-sky-500/15 text-sky-600 dark:text-sky-400" : "bg-sky-500/10 text-sky-600 dark:text-sky-400"
+                                        )}>
+                                        {mcpCount}
+                                      </span>
+                                    </span>
+                                  )}
                                 </button>
                                 <div className={cn(
                                   "absolute right-1 flex items-center rounded-md invisible opacity-0 transition-opacity group-hover:visible group-hover:opacity-100",
@@ -620,7 +640,7 @@ export function Sidebar() {
                                 )}
                               >
                                 <button
-                                  onClick={() => navigate(`/project/${project.id}`)}
+                                  onClick={() => navigate(`/project/${project.id}${workspaceQuery}`)}
                                   className={cn(
                                     "flex min-w-0 flex-1 items-center gap-2 px-2.5 py-[7px] text-left text-[14px] leading-5 outline-none",
                                     isActive ? "font-medium text-primary" : "text-tertiary group-hover:text-secondary"

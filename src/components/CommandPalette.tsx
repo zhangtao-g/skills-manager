@@ -163,6 +163,20 @@ export function CommandPalette() {
         run: () => navigate("/install"),
       },
       {
+        id: "action:mcp-library",
+        kind: "action",
+        label: t("mcp.library"),
+        icon: <Layers className="h-3.5 w-3.5" />,
+        run: () => navigate("/mcp"),
+      },
+      {
+        id: "action:install-mcp",
+        kind: "action",
+        label: t("mcp.install"),
+        icon: <Download className="h-3.5 w-3.5" />,
+        run: () => navigate("/install?view=mcp"),
+      },
+      {
         id: "action:install-local",
         kind: "action",
         label: t("commandPalette.scanImport"),
