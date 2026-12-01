@@ -4,10 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MCP_CHANGED_EVENT } from "../hooks/useMcp";
 import type { McpSnapshot } from "../lib/mcp";
-import { MEMORY_ROOT, type MemorySnapshot } from "../lib/memory";
+import { MEMORY_ROOT, normalizeMemoryUri, type MemorySnapshot } from "../lib/memory";
 import {
-  buildMemoryGraph, computeRadialLayout, filterMemoryGraph, stepForceLayout, type GraphNodeKind,
+  buildMemoryGraph, computeRadialLayout, filterMemoryGraph, graphNodeRadius, loadMemoryGraph, stepForceLayout, type GraphNodeKind,
 } from "../lib/memoryGraph";
+import { createMemoryGraphCanvas } from "../lib/memoryGraphCanvas";
 import { GlobalMemory } from "./GlobalMemory";
 
 const { invoke, openUrl } = vi.hoisted(() => ({ invoke: vi.fn(), openUrl: vi.fn() }));
@@ -68,6 +69,22 @@ const relations = {
     { source: "project:skills-manager", target: projectResource, relation: "contains_session", weight: 1 },
   ],
 };
+const crystalRelations = {
+  entities: [
+    { id: "crystal:profile", uri: "viking://user/local/memories/notes/profile.md", kind: "crystal", label: "Profile crystal", level: 3, evidence_count: 16, summary: "A durable preference" },
+    { id: "crystal:workflow", uri: MEMORY_ROOT + "/crystals/workflow.md", kind: "crystal", label: "Workflow crystal", cluster: "work", level: "2", evidence_count: "7" },
+    { ...relations.entities[0], cluster: "personal" },
+    relations.entities[1],
+  ],
+  relations: [
+    { source: "crystal:profile", target: "entity:openviking", relation: "crystallizes" },
+    { source: projectResource, target: "crystal:workflow", kind: "crystal" },
+  ],
+  clusters: [
+    { id: "personal", label: "Personal", palette: " Rose ", count: "2", crystal_ids: ["crystal:profile"], summary: "Preferences" },
+    { id: "work", label: "Workflow", palette: "ice" },
+  ],
+};
 
 let snapshot: MemorySnapshot;
 let host: HTMLDivElement;
@@ -79,6 +96,7 @@ beforeEach(() => {
   // Layout physics is tested directly. Keep DOM assertions independent of the animation clock.
   vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -102,7 +120,7 @@ beforeEach(() => {
       if (request.path.startsWith("/api/v1/fs/tree")) {
         const uri = new URLSearchParams(request.path.split("?")[1]).get("uri");
         if (uri === "viking://agent/skills") throw new Error("OpenViking API request failed (HTTP 404)");
-        return { result: trees[uri as keyof typeof trees] ?? [] };
+        return { result: trees[uri as keyof typeof trees] ?? [], has_more: false };
       }
       if (request.path.startsWith("/api/v1/fs/ls")) return { result: [{ uri: `${MEMORY_ROOT}/profile.md`, name: "profile.md", isDir: false }] };
       if (decodeURIComponent(request.path).endsWith("/graph_relations.json")) return { result: JSON.stringify(relations) };
@@ -116,6 +134,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const render = () => act(async () => root.render(<GlobalMemory />));
@@ -171,6 +190,112 @@ describe("memory graph builder and layouts", () => {
     expect(updated[0]).toMatchObject({ x: 5, y: 10, vx: 0, vy: 0 });
     expect(updated[1]).not.toEqual(radial[1]);
     expect(updated.every(({ x, y }) => Number.isFinite(x) && Number.isFinite(y))).toBe(true);
+  });
+
+  it("preserves crystal metadata, merges tree aliases and seeds clusters with supporting particles", () => {
+    const { nodes, edges, clusters } = buildMemoryGraph({ trees, relationsJson: crystalRelations });
+    expect(nodes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: profileUri, label: "Profile crystal", kind: "crystal", cluster: "personal", level: 3, evidenceCount: 16, summary: "A durable preference" }),
+      expect.objectContaining({ id: "crystal:workflow", kind: "crystal", cluster: "work", level: 2, evidenceCount: 7 }),
+      expect.objectContaining({ id: projectResource, kind: "resource", cluster: "work" }),
+    ]));
+    expect(nodes.find(({ id }) => id === "crystal:profile")).toBeUndefined();
+    expect(edges).toEqual(expect.arrayContaining([
+      expect.objectContaining({ source: profileUri, target: "entity:openviking", kind: "crystal", label: "crystallizes" }),
+      expect.objectContaining({ source: projectResource, target: "crystal:workflow", kind: "crystal" }),
+    ]));
+    expect(clusters).toEqual(expect.arrayContaining([
+      { id: "personal", label: "Personal", palette: "rose", count: 2, crystalIds: [profileUri], summary: "Preferences" },
+      expect.objectContaining({ id: "work", count: 2, crystalIds: ["crystal:workflow"] }),
+    ]));
+    const radius = (kind: GraphNodeKind) => graphNodeRadius({ id: kind, label: kind, kind, degree: 4 });
+    expect(radius("crystal")).toBeCloseTo(13.8);
+    expect(radius("project")).toBeCloseTo(8.8);
+    expect(radius("entity")).toBeCloseTo(6.1);
+    expect(radius("memory")).toBeCloseTo(3.5);
+    expect(graphNodeRadius(nodes.find(({ id }) => id === profileUri)!)).toBe(18);
+
+    const radial = computeRadialLayout(nodes, edges, 960, 560);
+    expect(computeRadialLayout(nodes, edges, 960, 560)).toEqual(radial);
+    expect(new Set(radial.map(({ x, y }) => x + ":" + y)).size).toBe(nodes.length);
+    const [personal, work, supporting] = [profileUri, "crystal:workflow", projectResource].map((id) => radial.find((node) => node.id === id)!);
+    expect(Math.hypot(work.x - personal.x, work.y - personal.y)).toBeGreaterThan(100);
+    expect(Math.hypot(work.x - supporting.x, work.y - supporting.y)).toBeLessThan(100);
+    expect(computeRadialLayout([personal], [], 960, 560)[0]).toMatchObject({ x: 480, y: 280 });
+  });
+
+  it("requests only the relation index and paginated trees, advancing by the actual page size", async () => {
+    invoke.mockImplementation(async (_, { request: { path } }) => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/content/read")) return { result: crystalRelations };
+      const uri = url.searchParams.get("uri");
+      if (uri !== MEMORY_ROOT) return { result: [], has_more: false };
+      return url.searchParams.get("offset") === "0"
+        ? { result: trees[MEMORY_ROOT].slice(0, 2), has_more: true }
+        : { result: trees[MEMORY_ROOT].slice(2), has_more: false };
+    });
+    const data = await loadMemoryGraph();
+    expect(data).toMatchObject({ trees: { [MEMORY_ROOT]: trees[MEMORY_ROOT] }, relationsJson: crystalRelations, markdownContents: {}, limited: false });
+    const paths = invoke.mock.calls.map(([, { request }]) => request.path as string);
+    expect(paths).toHaveLength(5);
+    const memoryPages = paths.filter((path) => path.startsWith("/api/v1/fs/tree?uri=" + encodeURIComponent(MEMORY_ROOT)));
+    expect(memoryPages.map((path) => path.split("&").slice(1).join("&"))).toEqual([
+      "level_limit=16&limit=400&offset=0", "level_limit=16&limit=400&offset=2",
+    ]);
+    expect(paths.filter((path) => path.includes("/content/"))).toEqual([
+      "/api/v1/content/read?uri=" + encodeURIComponent(MEMORY_ROOT + "/graph_relations.json"),
+    ]);
+  });
+
+  it("caps a root at 2,400 entries when the service has more pages", async () => {
+    const page = Array.from({ length: 400 }, () => trees[MEMORY_ROOT][1]);
+    invoke.mockImplementation(async (_, { request: { path } }) => path.startsWith("/api/v1/fs/tree?uri=" + encodeURIComponent(MEMORY_ROOT))
+      ? { result: page, has_more: true } : { result: [] });
+    const data = await loadMemoryGraph();
+    expect(data.trees[MEMORY_ROOT]).toHaveLength(2400);
+    expect(data.limited).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(9);
+  });
+
+  it("caps Canvas pixel density, reuses gradients and stops scheduling frames after settling", () => {
+    const gradient = vi.fn(() => ({ addColorStop: vi.fn() }));
+    const drawImage = vi.fn<(layer: HTMLCanvasElement) => void>();
+    const noop = () => undefined;
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+      drawImage, createRadialGradient: gradient, measureText: () => ({ width: 80 }), setTransform: noop, clearRect: noop,
+      translate: noop, scale: noop, save: noop, restore: noop, fillRect: noop, beginPath: noop, arc: noop, closePath: noop,
+      stroke: noop, fill: noop, moveTo: noop, lineTo: noop, strokeText: noop, fillText: noop,
+    } as unknown as CanvasRenderingContext2D);
+    const frames = new Map<number, FrameRequestCallback>();
+    let next = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++next, callback); return next; });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    vi.stubGlobal("devicePixelRatio", 3);
+    const canvas = document.createElement("canvas");
+    Object.defineProperties(canvas, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
+    const graph = buildMemoryGraph({ trees, relationsJson: crystalRelations });
+    const scene = createMemoryGraphCanvas(canvas, graph, true, noop);
+    scene.setScene({ nodes: graph.nodes, edges: graph.edges, matches: new Set() }, new Set(), new Map(), new Map());
+    for (let tick = 0; tick < 200 && frames.size; tick++) {
+      const [id, callback] = frames.entries().next().value!;
+      frames.delete(id);
+      callback(tick * 16);
+    }
+    expect(frames.size).toBe(0);
+    expect([canvas.width, canvas.height]).toEqual([1600, 1200]);
+    const buffers = new Set(drawImage.mock.calls.map(([image]) => image));
+    expect([...buffers].filter(({ width, height }) => width > 48 || height > 48)).toHaveLength(1);
+    expect(buffers.size).toBeLessThanOrEqual(8);
+    const renderedGradients = gradient.mock.calls.length;
+    scene.pan(10, 10);
+    scene.zoom(1.25, { x: 30, y: 12 });
+    expect(frames.size).toBe(1);
+    const [id, repaint] = frames.entries().next().value!;
+    frames.delete(id);
+    repaint(4000);
+    expect(gradient).toHaveBeenCalledTimes(renderedGradients);
+    expect(frames.size).toBe(0);
+    scene.dispose();
   });
 });
 
@@ -239,19 +364,49 @@ describe("Global Memory", () => {
     await render();
     await click("memory.graph");
     await click("memory.graphLayout.radial");
-    const profile = host.querySelector('[role="button"][aria-label="profile"]');
+    const profileReads = () => invoke.mock.calls.filter(([, { request }]) => request.path?.startsWith("/api/v1/content/read?") &&
+      normalizeMemoryUri(new URLSearchParams(request.path.split("?")[1]).get("uri") ?? "") === profileUri).length;
+    expect(profileReads()).toBe(0);
+    expect(host.querySelector('canvas[aria-label="memory.graphCanvas"]')).not.toBeNull();
+    const profile = host.querySelector('aside button[aria-label="profile"]');
     expect(profile).not.toBeNull();
     await act(async () => profile!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
     expect(host.querySelector("aside h2")?.textContent).toBe("profile");
     expect(host.querySelector("aside article h2")?.textContent).toBe("Sample note");
+    expect(profileReads()).toBe(1);
     await click("OpenViking");
     expect(host.querySelector("aside h2")?.textContent).toBe("OpenViking");
     await click("profile");
+    expect(host.querySelector("aside article h2")?.textContent).toBe("Sample note");
+    expect(profileReads()).toBe(1);
     await click("memory.graphOpenExplorer");
     expect(host.querySelector('[aria-pressed="true"]')?.textContent).toBe("memory.explorer");
     expect(invoke).toHaveBeenCalledWith("memory_request", { request: expect.objectContaining({
       path: expect.stringContaining("/fs/ls?uri=" + encodeURIComponent(MEMORY_ROOT + "/notes")),
     }) });
+  });
+
+  it("keeps the 20 most recently inspected documents in the graph cache", async () => {
+    const names = Array.from({ length: 21 }, (_, index) => "note-" + String(index).padStart(2, "0"));
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      if (args.request.path?.startsWith("/api/v1/fs/tree?uri=" + encodeURIComponent(MEMORY_ROOT))) {
+        return { result: names.map((name) => ({ uri: MEMORY_ROOT + "/" + name + ".md", name: name + ".md", isDir: false })) };
+      }
+      return original(command, args);
+    });
+    await render();
+    await click("memory.graph");
+    const inspect = (name: string) => act(async () => host.querySelector<HTMLButtonElement>('aside button[aria-label="' + name + '"]')!.click());
+    const reads = (name: string) => invoke.mock.calls.filter(([, { request }]) => request.path ===
+      "/api/v1/content/read?uri=" + encodeURIComponent(MEMORY_ROOT + "/" + name + ".md")).length;
+    for (const name of names.slice(0, 20)) await inspect(name);
+    await inspect(names[0]);
+    await inspect(names[20]);
+    await inspect(names[0]);
+    await inspect(names[1]);
+    expect(reads(names[0])).toBe(1);
+    expect(reads(names[1])).toBe(2);
   });
 
   it("requires confirmation after preview and reloads the graph after importing", async () => {

@@ -230,6 +230,10 @@ export function GlobalMemory() {
     if (item === "explorer" && tab !== "explorer") setExplorerTarget(undefined);
     setTab(item);
   }
+  function openGraphNodeInExplorer(uri: string, isDir: boolean) {
+    setExplorerTarget({ uri, isDir });
+    setTab("explorer");
+  }
 
   return <div className="app-page min-w-0 gap-4">
     <header className="app-page-header flex flex-wrap items-center justify-between gap-3">
@@ -305,10 +309,7 @@ export function GlobalMemory() {
       </div>
     </> : <ServicePrompt canStart={canStart} onStart={() => void serviceAction({ action: "start" })} />)}
     {snapshot && tab === "graph" && (snapshot.running
-      ? <MemoryGraphView key={snapshot.port} revision={memoryRevision} onOpenInExplorer={(uri, isDir) => {
-        setExplorerTarget({ uri, isDir });
-        setTab("explorer");
-      }} />
+      ? <MemoryGraphView key={snapshot.port} revision={memoryRevision} onOpenInExplorer={openGraphNodeInExplorer} />
       : <ServicePrompt canStart={canStart} onStart={() => void serviceAction({ action: "start" })} />)}
     {snapshot && tab === "explorer" && (snapshot.running
       ? <MemoryExplorer key={snapshot.port} target={explorerTarget} refreshRevision={memoryRevision} />

@@ -10,13 +10,52 @@
     "graphLoading": "正在加载记忆图谱…",
     "graphEmpty": "还没有可绘制的记忆、资料或技能。",
     "graphLoadFailed": "无法加载记忆图谱。",
-    "graphLimited": "每个库最多显示 400 条条目。完整内容可在记忆检索与管理中浏览。",
+    "graphLimited": "每个库最多显示 2,400 条条目。完整内容可在记忆检索与管理中浏览。",
     "graphPartial": "部分库加载失败，可刷新重试。",
     "graphSearch": "搜索图谱节点",
     "graphHideFolders": "隐藏目录壳",
     "graphCanvas": "交互式记忆图谱",
     "graphNoMatches": "没有符合当前筛选条件的节点。",
-    "graphStats": "{{nodes}} 个节点 · {{edges}} 条连线",
+    "graphStats": "{{nodes}} 节点 · {{edges}} 边 · {{clusters}} 聚类 · {{crystals}} 结晶",
+    "graphClusters": "语义聚类",
+    "graphClusterPill": "{{label}} · {{count}}",
+    "graphLevel": "Lv.{{level}}",
+    "graphCrystalLevel": "知识结晶 Lv.{{level}}",
+    "graphEvidence": "凝结自 {{count}} 条记忆",
+    "graphEvidence_one": "凝结自 {{count}} 条记忆",
+    "graphDegree": "{{count}} 个关联",
+    "graphLegend": "图例",
+    "graphNodeTiers": "节点层级",
+    "graphRelations": "关系",
+    "graphFilters": "节点筛选",
+    "graphLayoutControl": "图谱布局",
+    "graphInspect": "查看详情",
+    "graphExplorerAction": "打开记忆管理",
+    "graphLedger": "节点排行",
+    "graphPreviousPage": "上一页节点",
+    "graphNextPage": "下一页节点",
+    "graphPage": "{{page}} / {{pages}}",
+    "graphFilter": {
+      "all": "全部",
+      "crystal": "知识结晶",
+      "project": "项目",
+      "entity": "实体",
+      "memory": "偏好 / 记忆",
+      "resource": "会话 / 资料"
+    },
+    "graphLedgerTab": {
+      "all": "全部",
+      "crystal": "结晶",
+      "project": "项目",
+      "entity": "实体",
+      "memory": "记忆",
+      "resource": "资料"
+    },
+    "graphTier": {
+      "crystal": "知识结晶",
+      "hub": "项目 / 实体",
+      "leaf": "记忆叶节点"
+    },
     "graphZoomOut": "缩小",
     "graphZoomIn": "放大",
     "graphFit": "适应视图",
@@ -54,6 +93,7 @@
     "importHistorySkipped": "已跳过 {{count}} 条",
     "importHistoryFailedCount": "失败 {{count}} 条",
     "graphKind": {
+      "crystal": "知识结晶",
       "root": "库",
       "memory": "记忆",
       "resource": "资料",
@@ -64,16 +104,18 @@
       "folder": "目录"
     },
     "graphLayout": {
-      "force": "力导向图谱",
+      "force": "聚类 / 力导向",
       "radial": "径向星图"
     },
     "graphRelation": {
+      "crystallizes": "凝结为知识",
       "containsSession": "包含会话",
       "recordedBy": "记录客户端",
       "relatesTo": "关联项目",
       "sharesTopic": "共同主题"
     },
     "graphEdge": {
+      "crystal": "凝结为知识",
       "hierarchy": "目录层级",
       "relation": "关系",
       "project": "所属项目",

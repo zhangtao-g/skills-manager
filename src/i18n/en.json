@@ -10,13 +10,52 @@
     "graphLoading": "Loading the memory graph…",
     "graphEmpty": "No memories, resources, or skills are available to map yet.",
     "graphLoadFailed": "Could not load the memory graph.",
-    "graphLimited": "Showing up to 400 entries per library. Use Memory Explorer to browse the full library.",
+    "graphLimited": "Showing up to 2,400 entries per library. Use Memory Explorer to browse the full library.",
     "graphPartial": "Some libraries could not be loaded. Refresh to try again.",
     "graphSearch": "Search graph nodes",
     "graphHideFolders": "Hide folder shells",
     "graphCanvas": "Interactive memory graph",
     "graphNoMatches": "No nodes match the current filters.",
-    "graphStats": "{{nodes}} nodes · {{edges}} edges",
+    "graphStats": "{{nodes}} nodes · {{edges}} edges · {{clusters}} clusters · {{crystals}} crystals",
+    "graphClusters": "Semantic clusters",
+    "graphClusterPill": "{{label}} · {{count}}",
+    "graphLevel": "Lv.{{level}}",
+    "graphCrystalLevel": "Crystal Lv.{{level}}",
+    "graphEvidence": "{{count}} supporting memories",
+    "graphEvidence_one": "{{count}} supporting memory",
+    "graphDegree": "{{count}} connections",
+    "graphLegend": "Legend",
+    "graphNodeTiers": "Node tiers",
+    "graphRelations": "Relations",
+    "graphFilters": "Node filters",
+    "graphLayoutControl": "Graph layout",
+    "graphInspect": "Inspect",
+    "graphExplorerAction": "Open Explorer",
+    "graphLedger": "Ranked nodes",
+    "graphPreviousPage": "Previous nodes",
+    "graphNextPage": "Next nodes",
+    "graphPage": "{{page}} / {{pages}}",
+    "graphFilter": {
+      "all": "All",
+      "crystal": "Crystals",
+      "project": "Projects",
+      "entity": "Entities",
+      "memory": "Preferences / Memories",
+      "resource": "Sessions / Resources"
+    },
+    "graphLedgerTab": {
+      "all": "All",
+      "crystal": "Crystals",
+      "project": "Projects",
+      "entity": "Entities",
+      "memory": "Memories",
+      "resource": "Resources"
+    },
+    "graphTier": {
+      "crystal": "Knowledge Crystal",
+      "hub": "Project / Entity",
+      "leaf": "Memory leaf"
+    },
     "graphZoomOut": "Zoom out",
     "graphZoomIn": "Zoom in",
     "graphFit": "Fit view",
@@ -54,6 +93,7 @@
     "importHistorySkipped": "Skipped {{count}}",
     "importHistoryFailedCount": "Failed {{count}}",
     "graphKind": {
+      "crystal": "Knowledge Crystal",
       "root": "Library",
       "memory": "Memory",
       "resource": "Resource",
@@ -64,16 +104,18 @@
       "folder": "Folder"
     },
     "graphLayout": {
-      "force": "Force-directed",
+      "force": "Cluster / Force",
       "radial": "Radial"
     },
     "graphRelation": {
+      "crystallizes": "Crystallizes",
       "containsSession": "Contains session",
       "recordedBy": "Recorded by agent",
       "relatesTo": "Related to project",
       "sharesTopic": "Shares topic"
     },
     "graphEdge": {
+      "crystal": "Crystallizes",
       "hierarchy": "Hierarchy",
       "relation": "Relation",
       "project": "Project",

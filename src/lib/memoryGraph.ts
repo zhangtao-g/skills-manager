@@ -1,7 +1,22 @@
 import { MEMORY_ROOT, memoryApi, normalizeMemoryUri as canonical, type MemoryDirectoryEntry } from "./memory";
 
-export type GraphNodeKind = "root" | "memory" | "resource" | "entity" | "project" | "skill" | "folder";
-export type GraphEdgeKind = "hierarchy" | "relation" | "project" | "topic";
+export type GraphNodeKind = "root" | "crystal" | "project" | "entity" | "memory" | "resource" | "folder";
+export type GraphEdgeKind = "hierarchy" | "crystal" | "project" | "topic" | "relation";
+
+export const MORANDI_SILK_PALETTE = {
+  rose: { mist: "183, 128, 140", pearl: "#bd8793", shade: "#794c5b" },
+  champagne: { mist: "185, 155, 113", pearl: "#c7a879", shade: "#7b6040" },
+  lilac: { mist: "141, 127, 182", pearl: "#a99ac5", shade: "#605477" },
+  ice: { mist: "111, 160, 174", pearl: "#8eb2bb", shade: "#426b79" },
+  slate: { mist: "113, 139, 163", pearl: "#91a6b9", shade: "#495e73" },
+  mauve: { mist: "164, 119, 159", pearl: "#b38cab", shade: "#744f6d" },
+} as const;
+
+const palettes = Object.keys(MORANDI_SILK_PALETTE) as (keyof typeof MORANDI_SILK_PALETTE)[];
+
+export function clusterPalette(palette?: string) {
+  return palettes.find((hue) => hue === palette) ?? "slate";
+}
 
 export interface MemoryGraphNode {
   id: string;
@@ -12,6 +27,9 @@ export interface MemoryGraphNode {
   summary?: string;
   degree: number;
   isDir?: boolean;
+  cluster?: string;
+  level?: number;
+  evidenceCount?: number;
 }
 
 export interface MemoryGraphEdge {
@@ -23,9 +41,19 @@ export interface MemoryGraphEdge {
   weight: number;
 }
 
+export type MemoryGraphCluster = {
+  id: string;
+  label: string;
+  palette: string;
+  count: number;
+  crystalIds: string[];
+  summary?: string;
+};
+
 export interface MemoryGraph {
   nodes: MemoryGraphNode[];
   edges: MemoryGraphEdge[];
+  clusters: MemoryGraphCluster[];
 }
 
 export interface PositionedNode extends MemoryGraphNode {
@@ -40,7 +68,7 @@ export interface PositionedNode extends MemoryGraphNode {
 const roots = [
   { uri: MEMORY_ROOT, label: "memory.graphMemoryRoot", kind: "memory" },
   { uri: "viking://resources", label: "memory.graphResourceRoot", kind: "resource" },
-  { uri: "viking://agent/skills", label: "memory.graphSkillRoot", kind: "skill" },
+  { uri: "viking://agent/skills", label: "memory.graphSkillRoot", kind: "resource" },
 ] as const;
 
 const relationsUri = MEMORY_ROOT + "/graph_relations.json";
@@ -81,17 +109,29 @@ function parseRelations(value: unknown) {
   return object(value);
 }
 
-function withDegrees(nodes: MemoryGraphNode[], edges: MemoryGraphEdge[]): MemoryGraph {
+function nonnegativeInteger(value: unknown) {
+  const number = typeof value === "string" && value.trim() ? Number(value) : value;
+  return typeof number === "number" && Number.isFinite(number) && number >= 0 ? Math.floor(number) : undefined;
+}
+
+function list(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function withDegrees(nodes: MemoryGraphNode[], edges: MemoryGraphEdge[], clusters: MemoryGraphCluster[]): MemoryGraph {
   const degree = new Map<string, number>();
   for (const { source, target } of edges) {
     degree.set(source, (degree.get(source) ?? 0) + 1);
     degree.set(target, (degree.get(target) ?? 0) + 1);
   }
-  return { nodes: nodes.map((node) => ({ ...node, degree: degree.get(node.id) ?? 0 })), edges };
+  return { nodes: nodes.map((node) => {
+    const next = degree.get(node.id) ?? 0;
+    return next === node.degree ? node : { ...node, degree: next };
+  }), edges, clusters };
 }
 
 export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideFolders = false }: {
-  trees: Readonly<Record<string, readonly MemoryDirectoryEntry[] | undefined>>;
+  trees: Readonly<Record<string, readonly (MemoryDirectoryEntry & { cluster?: string })[] | undefined>>;
   relationsJson?: unknown;
   markdownContents?: Readonly<Record<string, string>>;
   hideFolders?: boolean;
@@ -99,6 +139,7 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
   const nodes = new Map<string, MemoryGraphNode>();
   const edges = new Map<string, MemoryGraphEdge>();
   const aliases = new Map<string, string>();
+  const projectAffinity = new Map<string, string>();
   const summaries = new Map<string, string[]>();
   const addNode = (node: Omit<MemoryGraphNode, "degree">) => {
     if (!nodes.has(node.id)) nodes.set(node.id, { ...node, degree: 0 });
@@ -111,7 +152,7 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
   };
   const contents = new Map(Object.entries(markdownContents ?? {}).map(([uri, content]) => [canonical(uri), content]));
   for (const root of roots) {
-    const entries = (trees[root.uri] ?? []).filter((entry) => typeof entry.uri === "string");
+    const entries = (trees[root.uri] ?? []).filter((entry) => entry && typeof entry.uri === "string");
     const children = entries.filter(({ uri }) => {
       const id = canonical(uri);
       return id.startsWith(root.uri + "/") && id !== relationsUri && !abstractFile(id) && !id.endsWith("/.overview.md");
@@ -126,6 +167,7 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
         id, uri: entry.uri, label: entry.isDir ? name : documentLabel(id, name),
         kind: entry.isDir ? "folder" : root.kind, isDir: entry.isDir,
         abstract: text(entry.abstract) || undefined,
+        cluster: text(entry.cluster) || undefined,
       });
     }
     for (const entry of children) {
@@ -148,7 +190,7 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
   }
 
   const relations = parseRelations(relationsJson);
-  for (const item of Array.isArray(relations.entities) ? relations.entities : []) {
+  for (const item of list(relations.entities)) {
     const entity = object(item);
     const id = canonical(text(entity.id) || text(entity.uri) || text(entity.name));
     if (!id) continue;
@@ -156,20 +198,31 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
     if ((entity.kind === "memory" || entity.kind === "resource") && !nodes.has(uri)) continue;
     const target = entity.kind !== "project" && uri && nodes.has(uri) ? uri : id;
     aliases.set(id, target);
+    const project = text(entity.project_id) || text(entity.project);
+    if (project) projectAffinity.set(target, project);
+    const cluster = text(entity.cluster) || undefined;
+    const level = nonnegativeInteger(entity.level);
+    const evidenceCount = nonnegativeInteger(entity.evidence_count ?? entity.evidenceCount);
+    const isCrystal = entity.kind === "crystal";
     const existing = nodes.get(target);
     if (existing) {
-      if (existing.kind === "project") existing.label = text(entity.label) || text(entity.name) || existing.label;
+      if (isCrystal) existing.kind = "crystal";
+      if (isCrystal || existing.kind === "project") existing.label = text(entity.label) || text(entity.name) || existing.label;
       existing.uri ||= isVikingUri(uri) ? uri : undefined;
       existing.abstract ||= text(entity.abstract) || undefined;
-      existing.summary ||= text(entity.summary) || undefined;
+      existing.summary = text(entity.summary) || existing.summary;
+      existing.cluster = cluster ?? existing.cluster;
+      existing.level = level ?? existing.level;
+      existing.evidenceCount = evidenceCount ?? existing.evidenceCount;
       continue;
     }
     addNode({
       id: target, label: text(entity.label) || text(entity.name) || basename(target.replace(/^project:/, "")),
-      kind: entity.kind === "project" ? "project" : "entity",
+      kind: isCrystal ? "crystal" : entity.kind === "project" ? "project" : "entity",
       uri: isVikingUri(uri) ? uri : undefined,
       abstract: text(entity.abstract) || undefined,
       summary: text(entity.summary) || undefined,
+      cluster, level, evidenceCount,
     });
   }
 
@@ -188,13 +241,14 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
     const key = canonical(value);
     return aliases.get(key) ?? (nodes.has(key) ? key : titles.get(titleCase(value)));
   }
-  for (const item of Array.isArray(relations.relations) ? relations.relations : []) {
+  for (const item of list(relations.relations)) {
     const relation = object(item);
     const source = resolve(text(relation.source));
     const target = resolve(text(relation.target));
     if (!source || !target) continue;
     const label = text(relation.relation) || text(relation.label) || undefined;
-    const kind = relation.kind === "project" || label === "contains_session" || nodes.get(source)?.kind === "project" ||
+    const kind = relation.kind === "crystal" || label === "crystallizes" ? "crystal" :
+      relation.kind === "project" || label === "contains_session" || nodes.get(source)?.kind === "project" ||
       nodes.get(target)?.kind === "project" ? "project" : relation.kind === "topic" || label === "shares_topic" ? "topic" : "relation";
     const weight = typeof relation.weight === "number" && Number.isFinite(relation.weight) && relation.weight > 0
       ? relation.weight : 1;
@@ -223,11 +277,82 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
       }
     }
   }
-  if (!hideFolders) return withDegrees([...nodes.values()], [...edges.values()]);
+  const clusters = new Map<string, MemoryGraphCluster>();
+  const declaredCounts = new Set<string>();
+  function addCluster(id: string, label: string, palette?: string, count?: number, summary?: string) {
+    if (clusters.has(id)) return;
+    const hue = palettes.find((hue) => hue === palette?.toLowerCase()) ?? palettes[clusters.size % palettes.length];
+    clusters.set(id, { id, label, palette: hue, count: count ?? 0, crystalIds: [], summary });
+    if (count !== undefined) declaredCounts.add(id);
+  }
+  const clusterRecords = Array.isArray(relations.clusters)
+    ? relations.clusters.map((value) => ["", value] as const) : Object.entries(object(relations.clusters));
+  for (const [key, value] of clusterRecords) {
+    const cluster = object(value);
+    const id = text(cluster.id) || key.trim();
+    if (!id || clusters.has(id)) continue;
+    addCluster(id, text(cluster.label) || id, text(cluster.palette), nonnegativeInteger(cluster.count), text(cluster.summary) || undefined);
+    const crystalIds = list(cluster.crystalIds ?? cluster.crystal_ids);
+    const membership = [...crystalIds, ...list(cluster.nodeIds ?? cluster.node_ids), ...list(cluster.members)];
+    for (const member of membership) {
+      const resolved = resolve(text(member) || text(object(member).id) || text(object(member).uri));
+      const node = resolved ? nodes.get(resolved) : undefined;
+      if (node && node.kind !== "root") node.cluster ||= id;
+    }
+  }
+  function shareCluster(anchor: MemoryGraphNode, member: MemoryGraphNode) {
+    if (member.kind !== "root" && member.kind !== "project" && !member.cluster) member.cluster = anchor.cluster;
+  }
+  function linkCrystalsToEvidence() {
+    for (const { source, target, kind } of edges.values()) {
+      if (kind !== "crystal") continue;
+      const from = nodes.get(source)!;
+      const to = nodes.get(target)!;
+      if (from.kind !== "crystal" && to.kind !== "crystal") continue;
+      shareCluster(from, to);
+      shareCluster(to, from);
+    }
+  }
+  // Explicit crystal membership takes priority over project affinity.
+  linkCrystalsToEvidence();
+  for (const node of nodes.values()) {
+    if (node.kind !== "project" || node.cluster) continue;
+    const slug = node.id.replace(/^project:/, "");
+    node.cluster = clusters.has(slug) ? slug : node.id;
+  }
+  for (const [id, project] of projectAffinity) {
+    const anchor = nodes.get(resolve(project) ?? resolve("project:" + project) ?? "");
+    if (anchor?.kind === "project") shareCluster(anchor, nodes.get(id)!);
+  }
+  for (const { source, target, kind } of edges.values()) {
+    if (kind !== "project") continue;
+    const from = nodes.get(source)!;
+    const to = nodes.get(target)!;
+    if (from.kind === "project") shareCluster(from, to);
+    if (to.kind === "project") shareCluster(to, from);
+  }
+  linkCrystalsToEvidence();
+  for (const node of nodes.values()) {
+    if (node.cluster && !clusters.has(node.cluster)) {
+      const project = nodes.get(node.cluster);
+      addCluster(node.cluster, project?.kind === "project" ? project.label : node.cluster);
+    }
+  }
+  for (const node of nodes.values()) {
+    const cluster = node.cluster && clusters.get(node.cluster);
+    if (!cluster) continue;
+    if (!declaredCounts.has(cluster.id)) cluster.count++;
+    if (node.kind === "crystal") cluster.crystalIds.push(node.id);
+  }
+  const graph = withDegrees([...nodes.values()], [...edges.values()], [...clusters.values()]);
+  return hideFolders ? collapseMemoryGraph(graph) : graph;
+}
 
+export function collapseMemoryGraph(graph: MemoryGraph): MemoryGraph {
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
   const parents = new Map<string, string>();
   const semantic = new Set<string>();
-  for (const { source, target, kind } of edges.values()) {
+  for (const { source, target, kind } of graph.edges) {
     if (kind === "hierarchy") parents.set(target, source);
     else {
       semantic.add(source);
@@ -235,18 +360,15 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
     }
   }
   const visible = (id: string) => nodes.get(id)?.kind !== "folder" || semantic.has(id);
-  for (const [id, edge] of edges) {
-    if (!visible(edge.source) || !visible(edge.target)) edges.delete(id);
-  }
+  const edges = graph.edges.filter(({ source, target }) => visible(source) && visible(target));
   for (const [id, parent] of parents) {
     if (!visible(id) || visible(parent)) continue;
     let ancestor: string | undefined = parent;
     while (ancestor && !visible(ancestor)) ancestor = parents.get(ancestor);
-    if (ancestor) addEdge(ancestor, id, "hierarchy");
+    if (ancestor) edges.push({ id: JSON.stringify([ancestor, id, "hierarchy", undefined]), source: ancestor, target: id, kind: "hierarchy", weight: 1 });
   }
-  const retained = new Set([...edges.values()].flatMap(({ source, target }) => [source, target]));
-  return withDegrees([...nodes.values()].filter(({ id, kind }) =>
-    visible(id) && (kind !== "root" || retained.has(id))), [...edges.values()]);
+  const retained = new Set(edges.flatMap(({ source, target }) => [source, target]));
+  return withDegrees(graph.nodes.filter(({ id, kind }) => visible(id) && (kind !== "root" || retained.has(id))), edges, graph.clusters);
 }
 
 export function graphNeighbors(edges: MemoryGraphEdge[], ids: ReadonlySet<string>) {
@@ -274,145 +396,267 @@ export function filterMemoryGraph(graph: MemoryGraph, query: string, kinds: Read
 }
 
 const TREE_LIMIT = 400;
-const DOCUMENT_LIMIT = 24;
+const ROOT_LIMIT = 2400;
+
+async function loadTree(uri: string) {
+  const entries: MemoryDirectoryEntry[] = [];
+  let hasMore = false;
+  do {
+    try {
+      const page = await memoryApi<MemoryDirectoryEntry[]>(
+        "/fs/tree?uri=" + encodeURIComponent(uri) + "&level_limit=16&limit=" + TREE_LIMIT + "&offset=" + entries.length,
+      );
+      if (!Array.isArray(page.result)) throw new Error("Unexpected OpenViking tree response");
+      const remaining = ROOT_LIMIT - entries.length;
+      hasMore = page.has_more === true || page.result.length > remaining;
+      entries.push(...page.result.slice(0, remaining));
+      if (!page.result.length) break;
+    } catch (error) {
+      if (!entries.length) throw error;
+      return { entries, limited: true, failed: true };
+    }
+  } while (hasMore && entries.length < ROOT_LIMIT);
+  return { entries, limited: hasMore, failed: false };
+}
 
 export async function loadMemoryGraph() {
-  const results = await Promise.allSettled(roots.map(({ uri }) => memoryApi<MemoryDirectoryEntry[]>(
-    "/fs/tree?uri=" + encodeURIComponent(uri) + "&level_limit=16&limit=" + TREE_LIMIT,
-  ).then((page) => {
-    if (!Array.isArray(page.result)) throw new Error("Unexpected OpenViking tree response");
-    return page;
-  })));
-  const failures = results.filter((result) => result.status === "rejected" && !/\bHTTP 404\b/.test(String(result.reason)));
-  if (failures.length === roots.length) throw new Error("Could not load OpenViking trees");
+  const relationRead = memoryApi<unknown>("/content/read?uri=" + encodeURIComponent(relationsUri))
+    .then(({ result }) => result)
+    .catch(() => undefined);
+  const results = await Promise.allSettled(roots.map(({ uri }) => loadTree(uri)));
+  const failedRoots = results.filter((result) => result.status === "rejected" && !/\bHTTP 404\b/.test(String(result.reason)));
+  if (failedRoots.length === roots.length) throw new Error("Could not load OpenViking trees");
   const trees = Object.fromEntries(results.map((result, index) => [
-    roots[index].uri, result.status === "fulfilled" ? result.value.result : [],
+    roots[index].uri, result.status === "fulfilled" ? result.value.entries : [],
   ]));
-  const limited = results.some((result) => result.status === "fulfilled" && result.value.has_more);
-  const read = (uri: string, level = "read", limit?: number) =>
-    memoryApi<string>("/content/" + level + "?uri=" + encodeURIComponent(uri) + (limit ? "&limit=" + limit : ""))
-      .then(({ result }) => typeof result === "string" ? result : "")
-      .catch(() => "");
-  const scan = roots.slice(0, 2).flatMap(({ uri }) => trees[uri].filter((entry) =>
-    typeof entry.uri === "string" && canonical(entry.uri) !== relationsUri &&
-    (entry.isDir ? !entry.abstract : /\.md$/i.test(entry.uri) && !entry.uri.endsWith("/.overview.md")))
-    .sort((left, right) => Number(left.isDir) - Number(right.isDir))
-    .slice(0, DOCUMENT_LIMIT / 2));
-  const relationRead = read(relationsUri);
-  const markdownContents: Record<string, string> = {};
-  for (let start = 0; start < scan.length; start += 6) {
-    await Promise.all(scan.slice(start, start + 6).map(async ({ uri, isDir }) => {
-      const content = await read(uri, isDir ? "abstract" : "read", isDir ? undefined : 100);
-      if (content) markdownContents[isDir ? canonical(uri) + "/.abstract.md" : uri] = content.slice(0, 16_384);
-    }));
-  }
-  return { trees, relationsJson: await relationRead, markdownContents, limited, failures: failures.length };
+  const loaded = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
+  return {
+    trees, relationsJson: await relationRead, markdownContents: {},
+    limited: loaded.some(({ limited }) => limited),
+    failures: failedRoots.length + loaded.filter(({ failed }) => failed).length,
+  };
 }
 
 export function graphNodeRadius(node: MemoryGraphNode) {
-  return Math.min(20, (node.kind === "root" ? 14 : node.kind === "project" ? 12 : 8) + Math.sqrt(node.degree) * 1.8);
+  if (node.kind === "crystal") return 11 + Math.min(7, (node.level ?? 1) * 1.5 + Math.sqrt(node.evidenceCount ?? 4) * 0.65);
+  const degree = Math.sqrt(node.degree);
+  if (node.kind === "root" || node.kind === "project") return 7 + Math.min(4, degree * 0.9);
+  if (node.kind === "entity") return 4.5 + Math.min(4.5, degree * 0.8);
+  return 2.6 + Math.min(2.6, degree * 0.45);
 }
 
 const turn = Math.PI * 2;
-const gap = 72;
+const hubRank = ({ kind }: MemoryGraphNode) => kind === "crystal" ? 3 : kind === "project" ? 2 : kind === "entity" ? 1 : 0;
 const order = (a: MemoryGraphNode, b: MemoryGraphNode) =>
-  b.degree - a.degree || (a.id < b.id ? -1 : Number(a.id !== b.id));
+  hubRank(b) - hubRank(a) || (b.level ?? 0) - (a.level ?? 0) || b.degree - a.degree ||
+  (a.id < b.id ? -1 : Number(a.id !== b.id));
 
 export function computeRadialLayout(nodes: MemoryGraphNode[], edges: MemoryGraphEdge[], width: number, height: number): PositionedNode[] {
-  const hubs = nodes.filter(({ kind, degree }) => kind === "root" || kind === "entity" || kind === "project" || degree >= 4).sort(order);
-  const hubIds = new Set(hubs.map(({ id }) => id));
-  const anchors = new Map<string, number>();
+  const origin = { x: width / 2, y: height / 2 };
+  if (nodes.length <= 1) return nodes.map((node) => ({ ...node, ...origin, vx: 0, vy: 0 }));
+
+  const groups = new Map<string, MemoryGraphNode[]>();
   const positioned = new Map<string, PositionedNode>();
-  const place = (node: MemoryGraphNode, radius: number, angle: number) => positioned.set(node.id, {
-    ...node, x: width / 2 + radius * Math.cos(angle), y: height / 2 + radius * Math.sin(angle), vx: 0, vy: 0,
-  });
-  let radius = 82;
-  for (let start = 0; start < hubs.length; radius += gap) {
-    const ring = hubs.slice(start, start + Math.floor(turn * radius / gap));
-    ring.forEach((node, index) => {
-      const angle = turn * index / ring.length - Math.PI / 2;
-      anchors.set(node.id, angle);
-      place(node, radius, angle);
-    });
-    start += ring.length;
+  const occupied = new Set<string>();
+  const place = (node: MemoryGraphNode, center: { x: number; y: number }, radius: number, angle: number) => {
+    let x = center.x + radius * Math.cos(angle);
+    const y = center.y + radius * Math.sin(angle);
+    while (occupied.has(x + ":" + y)) x += 0.01;
+    occupied.add(x + ":" + y);
+    const point = { ...node, x, y, vx: 0, vy: 0 };
+    positioned.set(node.id, point);
+    return point;
+  };
+  const ordered = [...nodes].sort(order);
+  const roots = ordered.filter(({ kind }) => kind === "root");
+  roots.forEach((node, index) => place(node, origin, roots.length > 1 ? 56 : 0, turn * index / roots.length));
+  for (const node of ordered) {
+    if (node.kind === "root") continue;
+    const id = node.cluster ?? "";
+    const group = groups.get(id);
+    if (group) group.push(node);
+    else groups.set(id, [node]);
   }
-  const preferred = new Map<string, { score: number; angle: number }>();
-  for (const edge of edges) {
-    const [hub, leaf] = hubIds.has(edge.source) ? [edge.source, edge.target] : [edge.target, edge.source];
-    const angle = anchors.get(hub);
-    const score = edge.kind === "project" ? 3 : edge.kind === "hierarchy" ? 1 : 2;
-    if (angle !== undefined && score > (preferred.get(leaf)?.score ?? 0)) preferred.set(leaf, { score, angle });
+
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const isHub = (node: MemoryGraphNode) => hubRank(node) > 0 || node.degree >= 4;
+  const preferred = new Map<string, { id: string; score: number }>();
+  for (const { source, target, kind } of edges) {
+    const a = byId.get(source);
+    const b = byId.get(target);
+    if (!a || !b || a.cluster !== b.cluster) continue;
+    const [hub, leaf] = isHub(a) ? [a, b] : [b, a];
+    if (!isHub(hub) || isHub(leaf) || leaf.kind === "root") continue;
+    const score = (kind === "crystal" ? 12 : kind === "project" ? 8 : kind === "hierarchy" ? 1 : 4) + hubRank(hub);
+    if (score > (preferred.get(leaf.id)?.score ?? 0)) preferred.set(leaf.id, { id: hub.id, score });
   }
-  const angleOf = (node: MemoryGraphNode) => preferred.get(node.id)?.angle ?? 0;
-  const leaves = nodes.filter(({ id }) => !hubIds.has(id)).sort((a, b) => angleOf(a) - angleOf(b) || order(a, b));
-  for (let start = 0; start < leaves.length; radius += gap) {
-    const ring = leaves.slice(start, start + Math.floor(turn * radius / gap));
-    const spacing = turn / ring.length;
-    const phase = ring.reduce((sum, node, index) => sum + angleOf(node) - index * spacing, 0) / ring.length;
-    ring.forEach((node, index) => place(node, radius, phase + index * spacing));
-    start += ring.length;
+  const groupIds = [...groups.keys()].sort((a, b) => groups.get(b)!.length - groups.get(a)!.length || a.localeCompare(b));
+  const footprints = groupIds.map((id) => 56 + 21 * Math.sqrt(groups.get(id)!.length));
+  const rings: { id: string; angle: number; orbit: number }[] = [];
+  let inner = 68;
+  for (let start = 0; start < groupIds.length;) {
+    const largest = footprints[start];
+    const minimumArc = footprints.slice(start, start + 8).reduce((sum, radius) => sum + 2 * radius, 0);
+    const orbit = groupIds.length === 1 ? 0 : Math.max(inner + largest, minimumArc / turn * 1.35);
+    const budget = turn * orbit / 1.35;
+    let end = start + 1;
+    let perimeter = largest * 2;
+    while (end < groupIds.length && perimeter + 2 * footprints[end] <= budget + 0.001) {
+      perimeter += 2 * footprints[end];
+      end++;
+    }
+    let arc = 0;
+    for (let i = start; i < end; i++) {
+      const angle = turn * (arc + footprints[i]) / perimeter - Math.PI / 2;
+      rings.push({ id: groupIds[i], angle, orbit });
+      arc += 2 * footprints[i];
+    }
+    inner = orbit + largest + 36;
+    start = end;
   }
-  if (nodes.length === 1) place(nodes[0], 0, 0);
+  for (const { id, angle, orbit } of rings) {
+    const group = groups.get(id)!;
+    const center = { x: origin.x + orbit * Math.cos(angle), y: origin.y + orbit * Math.sin(angle) };
+    const hubs = group.filter(isHub);
+    const centralRadius = roots.length && !orbit ? 96 : 0;
+    if (hubs.length) place(hubs[0], center, centralRadius, angle);
+    for (let start = 1, ring = 96; start < hubs.length; ring += 66) {
+      const count = Math.min(hubs.length - start, Math.floor(turn * ring / 70));
+      for (let i = 0; i < count; i++) place(hubs[start + i], center, ring + centralRadius, angle + turn * i / count);
+      start += count;
+    }
+
+    const fans = new Map<string, MemoryGraphNode[]>();
+    for (const leaf of group) {
+      if (isHub(leaf)) continue;
+      const id = preferred.get(leaf.id)?.id ?? hubs[0]?.id ?? "";
+      const fan = fans.get(id);
+      if (fan) fan.push(leaf);
+      else fans.set(id, [leaf]);
+    }
+    for (const [anchorId, leaves] of fans) {
+      const anchor = positioned.get(anchorId) ?? center;
+      const outward = anchor.x === center.x && anchor.y === center.y
+        ? angle : Math.atan2(anchor.y - center.y, anchor.x - center.x);
+      const spread = orbit || hubs.length > 1 ? Math.PI * 1.2 : turn;
+      for (let start = 0, ring = roots.length && !orbit && !anchorId ? 120 : 52; start < leaves.length; ring += 36) {
+        const count = Math.min(leaves.length - start, Math.floor(spread * ring / 28));
+        for (let i = 0; i < count; i++) {
+          place(leaves[start + i], anchor, ring, outward + spread * ((i + 0.5) / count - 0.5));
+        }
+        start += count;
+      }
+    }
+  }
   return nodes.map(({ id }) => positioned.get(id)!);
+}
+
+export function createForceLayout(nodes: PositionedNode[], edges: MemoryGraphEdge[], width: number, height: number) {
+  const cellSize = 84;
+  const columns = 2 ** 26;
+  const grid = new Map<number, number>();
+  const next = new Int32Array(nodes.length);
+  const cellX = new Float64Array(nodes.length);
+  const cellY = new Float64Array(nodes.length);
+  const forceX = new Float64Array(nodes.length);
+  const forceY = new Float64Array(nodes.length);
+  const indices = new Map(nodes.map(({ id }, index) => [id, index]));
+  const radii = nodes.map(graphNodeRadius);
+  const clusters = new Map<string, { x: number; y: number; weight: number }>();
+  const membership = nodes.map((node) => {
+    if (!node.cluster) return undefined;
+    let cluster = clusters.get(node.cluster);
+    if (!cluster) {
+      cluster = { x: 0, y: 0, weight: 0 };
+      clusters.set(node.cluster, cluster);
+    }
+    return cluster;
+  });
+  const springs = edges.flatMap(({ source, target, weight, kind }) => {
+    const i = indices.get(source);
+    const j = indices.get(target);
+    if (i === undefined || j === undefined) return [];
+    const sameCluster = membership[i] !== undefined && membership[i] === membership[j];
+    return [{
+      i, j, rest: (kind === "crystal" ? 48 : kind === "hierarchy" ? 105 : 82) + radii[i] + radii[j],
+      strength: (kind === "hierarchy" && !sameCluster ? 0.003 : 0.016) * Math.min(3, Math.sqrt(weight)),
+    }];
+  });
+  function applyPair(i: number, j: number, dx: number, dy: number, strength: number) {
+    const x = dx * strength;
+    const y = dy * strength;
+    forceX[i] += x;
+    forceY[i] += y;
+    forceX[j] -= x;
+    forceY[j] -= y;
+  }
+
+  return (alpha: number) => {
+    grid.clear();
+    for (const cluster of clusters.values()) {
+      cluster.x = 0;
+      cluster.y = 0;
+      cluster.weight = 0;
+    }
+    nodes.forEach((node, i) => {
+      node.x = node.fx ?? node.x;
+      node.y = node.fy ?? node.y;
+      const x = cellX[i] = Math.floor(node.x / cellSize);
+      const y = cellY[i] = Math.floor(node.y / cellSize);
+      const key = x * columns + y;
+      next[i] = grid.get(key) ?? -1;
+      grid.set(key, i);
+      const gravity = node.kind === "root" ? 0.03 : membership[i] ? 0.001 : 0.003;
+      forceX[i] = (width / 2 - node.x) * gravity;
+      forceY[i] = (height / 2 - node.y) * gravity;
+      const cluster = membership[i];
+      if (cluster) {
+        const weight = node.kind === "crystal" ? 8 : 1;
+        cluster.x += node.x * weight;
+        cluster.y += node.y * weight;
+        cluster.weight += weight;
+      }
+    });
+    nodes.forEach((node, i) => {
+      const cluster = membership[i];
+      if (cluster) {
+        const cohesion = node.kind === "crystal" ? 0.004 : 0.009;
+        forceX[i] += (cluster.x / cluster.weight - node.x) * cohesion;
+        forceY[i] += (cluster.y / cluster.weight - node.y) * cohesion;
+      }
+      for (let x = cellX[i] - 1; x <= cellX[i] + 1; x++) {
+        for (let y = cellY[i] - 1; y <= cellY[i] + 1; y++) {
+          for (let j = grid.get(x * columns + y) ?? -1; j > i; j = next[j]) {
+            const dy = nodes[j].y - node.y;
+            const dx = nodes[j].x - node.x || (dy === 0 ? 0.01 : 0);
+            const squared = dx * dx + dy * dy;
+            if (squared >= cellSize * cellSize) continue;
+            const distance = Math.sqrt(squared);
+            const overlap = Math.max(0, radii[i] + radii[j] + 9 - distance);
+            applyPair(i, j, dx, dy, (-700 / (squared + 30) - overlap * 0.24) / distance);
+          }
+        }
+      }
+    });
+    for (const { i, j, rest, strength } of springs) {
+      const dx = nodes[j].x - nodes[i].x;
+      const dy = nodes[j].y - nodes[i].y;
+      const distance = Math.hypot(dx, dy) || 1;
+      applyPair(i, j, dx, dy, (distance - rest) * strength / distance);
+    }
+    nodes.forEach((node, i) => {
+      node.vx = node.fx === undefined ? Math.max(-18, Math.min(18, (node.vx + forceX[i] * alpha) * 0.8)) : 0;
+      node.vy = node.fy === undefined ? Math.max(-18, Math.min(18, (node.vy + forceY[i] * alpha) * 0.8)) : 0;
+      node.x = node.fx ?? node.x + node.vx;
+      node.y = node.fy ?? node.y + node.vy;
+    });
+  };
 }
 
 export function stepForceLayout(
   nodes: PositionedNode[], edges: MemoryGraphEdge[], width: number, height: number, alpha: number,
 ) {
-  // Semi-implicit integration with local repulsion keeps the per-frame work bounded
-  // by spatial density. Springs and center gravity organize distant clusters.
-  const cellSize = 110;
-  const grid = new Map<string, number[]>();
-  const cellKey = (x: number, y: number) => x + ":" + y;
-  const cells = nodes.map(({ x, y }, index) => {
-    const cell = [Math.floor(x / cellSize), Math.floor(y / cellSize)] as const;
-    const key = cellKey(...cell);
-    const cellNodes = grid.get(key);
-    if (cellNodes) cellNodes.push(index);
-    else grid.set(key, [index]);
-    return cell;
-  });
-  const indices = new Map(nodes.map(({ id }, index) => [id, index]));
-  const forces = nodes.map(({ x, y }) => ({ x: (width / 2 - x) * 0.003, y: (height / 2 - y) * 0.003 }));
-  const radii = nodes.map(graphNodeRadius);
-  function applyPair(i: number, j: number, dx: number, dy: number, distance: number, strength: number) {
-    const x = dx * strength / distance;
-    const y = dy * strength / distance;
-    forces[i].x += x;
-    forces[i].y += y;
-    forces[j].x -= x;
-    forces[j].y -= y;
-  }
-  nodes.forEach((node, i) => {
-    const [cx, cy] = cells[i];
-    for (let x = cx - 1; x <= cx + 1; x++) {
-      for (let y = cy - 1; y <= cy + 1; y++) {
-        for (const j of grid.get(cellKey(x, y)) ?? []) {
-          if (j <= i) continue;
-          const dx = nodes[j].x - node.x || 0.01;
-          const dy = nodes[j].y - node.y;
-          const distance = Math.hypot(dx, dy);
-          if (distance >= cellSize) continue;
-          const overlap = Math.max(0, radii[i] + radii[j] + 12 - distance);
-          applyPair(i, j, dx, dy, distance, -900 / (distance * distance + 30) - overlap * 0.24);
-        }
-      }
-    }
-  });
-  for (const { source, target, weight, kind } of edges) {
-    const i = indices.get(source);
-    const j = indices.get(target);
-    if (i === undefined || j === undefined) continue;
-    const dx = nodes[j].x - nodes[i].x;
-    const dy = nodes[j].y - nodes[i].y;
-    const rest = (kind === "hierarchy" ? 116 : 94) + radii[i] + radii[j];
-    const distance = Math.hypot(dx, dy) || 1;
-    applyPair(i, j, dx, dy, distance, (distance - rest) * 0.016 * Math.min(3, Math.sqrt(weight)));
-  }
-  return nodes.map((node, index) => {
-    const force = forces[index];
-    const vx = Math.max(-18, Math.min(18, (node.vx + force.x * alpha) * 0.8));
-    const vy = Math.max(-18, Math.min(18, (node.vy + force.y * alpha) * 0.8));
-    return { ...node, x: node.fx ?? node.x + vx, y: node.fy ?? node.y + vy, vx: node.fx === undefined ? vx : 0, vy: node.fy === undefined ? vy : 0 };
-  });
+  const next = nodes.map((node) => ({ ...node }));
+  createForceLayout(next, edges, width, height)(alpha);
+  return next;
 }
