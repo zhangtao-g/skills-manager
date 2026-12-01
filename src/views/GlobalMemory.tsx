@@ -235,8 +235,8 @@ export function GlobalMemory() {
     setTab("explorer");
   }
 
-  return <div className="app-page min-w-0 gap-4">
-    <header className="app-page-header flex flex-wrap items-center justify-between gap-3">
+  return <div className="app-page min-h-0 min-w-0 flex-1 gap-4 pb-0">
+    <header className="app-page-header flex shrink-0 flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="app-page-title flex items-center gap-2">
           <Brain className="h-5 w-5 text-accent-light" />{t("memory.title")}
@@ -270,7 +270,7 @@ export function GlobalMemory() {
         </button>
       </div>
     </header>
-    <nav className="app-segmented app-toolbar-segmented w-fit max-w-full overflow-x-auto" aria-label={t("memory.title")}>
+    <nav className="app-segmented app-toolbar-segmented w-fit max-w-full shrink-0 overflow-x-auto" aria-label={t("memory.title")}>
       {tabs.map((item) => <button key={item} aria-pressed={tab === item}
         className={cn("app-segmented-button whitespace-nowrap", tab === item && "app-segmented-button-active")}
         onClick={() => selectTab(item)}>{t(`memory.${item}`)}</button>)}
@@ -295,17 +295,17 @@ export function GlobalMemory() {
     {snapshot?.error && <p role="alert" className={errorText}>{t(`memory.${snapshot.error}`)}</p>}
     {!snapshot && !serviceError && <p role="status" className="text-[13px] text-muted">{t("memory.loading")}</p>}
     {snapshot && tab === "studio" && (snapshot.running ? <>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
         <span className="mr-auto break-all font-mono text-[12px] text-muted">{snapshot.studio_url}</span>
         <button className={secondary} onClick={() => setStudioReload((value) => value + 1)}>
           <RefreshCw className="h-4 w-4" />{t("memory.reloadStudio")}
         </button>
         <button className={secondary} onClick={openStudio}><ExternalLink className="h-4 w-4" />{t("memory.openStudio")}</button>
       </div>
-      <div className="app-panel h-[calc(100vh-220px)] min-h-[640px] overflow-hidden">
+      <div className="app-panel flex min-h-[380px] flex-1 flex-col overflow-hidden">
         <iframe key={studioReload} title={t("memory.studioTitle")} src={snapshot.studio_url}
           sandbox="allow-same-origin allow-scripts allow-forms allow-downloads"
-          className="h-full w-full border-0 bg-surface" />
+          className="min-h-0 w-full flex-1 border-0 bg-surface" />
       </div>
     </> : <ServicePrompt canStart={canStart} onStart={() => void serviceAction({ action: "start" })} />)}
     {snapshot && tab === "graph" && (snapshot.running
@@ -545,8 +545,8 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
   const records = list?.hits ?? list?.entries ?? [];
 
   return <>
-    <form className="app-panel flex flex-wrap items-end gap-2 p-3" onSubmit={find}>
-      <label className="grid min-w-52 flex-1 gap-1 text-[13px]">{t("memory.query")}
+    <form className="app-panel flex shrink-0 flex-wrap items-end gap-2 p-3" onSubmit={find}>
+      <label className="grid min-w-[min(100%,13rem)] flex-1 gap-1 text-[13px]">{t("memory.query")}
         <input className={field} required value={query} onChange={(event) => setQuery(event.target.value)} />
       </label>
       <label className="grid gap-1 text-[13px]">{t("memory.scope")}
@@ -557,14 +557,14 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
       </label>
       <button className={primary} disabled={!query.trim()}><Search className="h-4 w-4" />{t("memory.find")}</button>
     </form>
-    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-      <section className="app-panel min-w-0 space-y-3 p-4">
+    <div className="grid min-w-0 gap-4 lg:min-h-min lg:flex-1 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)] lg:grid-rows-[minmax(min-content,1fr)]">
+      <section className="app-panel flex min-h-0 min-w-0 flex-col gap-3 p-4">
         <h2 className="text-[14px] font-semibold">{t(search ? "memory.results" : "memory.directory")}</h2>
         <div className="flex flex-wrap gap-2">
           {roots.map(({ uri, label }) => <button key={uri} className={cn("app-button-sm rounded-full", !search && root === uri && "border-accent text-accent")}
             onClick={() => browse(uri)}>{t(label)}</button>)}
         </div>
-        {!search && <div className="flex items-center gap-2">
+        {!search && <div className="flex flex-wrap items-center gap-2">
           {parent && <button className="app-button-sm shrink-0" onClick={() => browse(parent, 0, ancestors.slice(0, -1))}>{t("memory.parent")}</button>}
           <button className="app-button-sm shrink-0" onClick={() => browse(directory, offset, ancestors)}>{t("mcp.refresh")}</button>
           <span className="break-all font-mono text-[12px] text-muted">{directory}</span>
@@ -572,7 +572,7 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
         {!list && <p role="status" className="text-[13px] text-muted">{t("memory.loading")}</p>}
         {list?.error && <p role="alert" className={errorText}>{list.error}</p>}
         {list && !list.error && !records.length && <p className="text-[13px] text-muted">{t("memory.empty")}</p>}
-        <ul className="max-h-[520px] space-y-1 overflow-y-auto">
+        <ul className="min-h-0 max-h-[min(560px,calc(62vh/var(--app-scale)))] flex-1 space-y-1 overflow-y-auto lg:max-h-none lg:basis-0">
           {records.map((entry, index) => {
             const folder = "isDir" in entry && entry.isDir;
             const Icon = folder ? Folder : FileText;
@@ -596,22 +596,22 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
           <button className="app-button-sm disabled:opacity-50" disabled={!list?.more} onClick={() => browse(directory, offset + pageSize, ancestors)}>{t("memory.next")}</button>
         </div>}
       </section>
-      <div className="min-w-0 space-y-4">
-        <section className="app-panel space-y-3 p-4">
+      <div className="flex min-h-0 min-w-0 flex-col gap-4">
+        <section className="app-panel flex min-w-0 flex-1 flex-col gap-3 p-4 lg:min-h-min lg:basis-0">
           <h2 className="text-[14px] font-semibold">{t("memory.reader")}</h2>
           {file ? <>
             <p className="break-all font-mono text-[12px] text-muted">{file.uri}</p>
-            <div className="app-segmented w-fit">
+            <div className="app-segmented w-fit max-w-full shrink-0 overflow-x-auto">
               {(["read", "abstract", "overview"] as const).map((level) => <button key={level} aria-pressed={file.level === level}
                 className={cn("app-segmented-button", file.level === level && "app-segmented-button-active")}
                 onClick={() => read(file.uri, level)}>{t(`memory.${level}`)}</button>)}
             </div>
             {content?.error ? <p role="alert" className={errorText}>{content.error}</p>
-              : content ? <div className="max-h-[460px] overflow-auto break-words"><SkillMarkdown content={content.text || t("memory.emptyContent")} /></div>
+              : content ? <div className="min-h-0 max-h-[min(560px,calc(62vh/var(--app-scale)))] flex-1 overflow-auto break-words lg:min-h-24 lg:max-h-none lg:basis-0"><SkillMarkdown content={content.text || t("memory.emptyContent")} /></div>
                 : <p role="status" className="text-[13px] text-muted">{t("memory.loading")}</p>}
           </> : <p className="text-[13px] text-muted">{t("memory.selectFile")}</p>}
         </section>
-        <form className="app-panel space-y-3 p-4" onSubmit={capture}>
+        <form className="app-panel shrink-0 space-y-3 p-4" onSubmit={capture}>
           <h2 className="text-[14px] font-semibold">{t("memory.capture")}</h2>
           <fieldset disabled={capturing} className="grid gap-2">
             <label className="grid gap-1 text-[13px]">{t("memory.captureType")}

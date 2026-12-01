@@ -20,9 +20,9 @@ const CRYSTAL_TERRITORY = {
   center: roseGold(0.17), middle: roseGold(0.09), edge: roseGold(0),
   contour: roseGold(0.42), focusedContour: roseGold(0.68), dimmedContour: roseGold(0.16),
 };
-const MIN_CRYSTAL_RADIUS = 58;
-const MAX_CRYSTAL_RADIUS = 190;
-const CRYSTAL_PADDING = 32;
+const MIN_CRYSTAL_RADIUS = 74;
+const MAX_CRYSTAL_RADIUS = 265;
+const CRYSTAL_PADDING = 44;
 const PEARL_LIGHT = { speck: "#fffdfa", light: "#f3edf0", outline: "rgba(255, 255, 255, 0.48)" };
 const GLINT = { center: "rgba(255, 255, 255, 0.94)", edge: "rgba(255, 255, 255, 0)" };
 const WARM_EDGE = "#bc7a71";
@@ -47,8 +47,14 @@ function fitCamera(orbs: Orb[], { width, height }: Viewport): Camera {
     top = Math.min(top, node.y - radius);
     bottom = Math.max(bottom, node.y + radius);
   }
-  const scale = Math.max(MIN_GRAPH_ZOOM, Math.min(1.2, width / (right - left + 180), height / (bottom - top + 210)));
-  return { x: -(left + right) * scale / 2, y: -(top + bottom) * scale / 2, scale };
+  const paddingX = Math.max(220, Math.min(380, width * 0.24));
+  const paddingY = Math.max(220, Math.min(340, height * 0.25));
+  const insetX = Math.min(paddingX, width * 0.5);
+  const insetY = Math.min(paddingY, height * 0.65);
+  const scale = Math.max(MIN_GRAPH_ZOOM, Math.min(1.05,
+    (width - insetX) / (right - left), (height - insetY) / (bottom - top)));
+  // Reserve more room above the graph for the search and filter controls.
+  return { x: -(left + right) * scale / 2, y: insetY / 6 - (top + bottom) * scale / 2, scale };
 }
 
 function makeSprite(hue: SpriteHue) {
@@ -104,7 +110,7 @@ function buildClouds(orbs: Orb[], clusters: MemoryGraphCluster[], labels: Readon
     if (!extent || !cluster.count) return [];
     return [{
       cluster, x: (extent.left + extent.right) / 2, y: (extent.top + extent.bottom) / 2,
-      rx: (extent.right - extent.left) / 2 + 72, ry: (extent.bottom - extent.top) / 2 + 62,
+      rx: (extent.right - extent.left) / 2 + 92, ry: (extent.bottom - extent.top) / 2 + 80,
       title: labels.get(cluster.id) ?? cluster.label,
     }];
   });
@@ -239,6 +245,7 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
   let showCrystalMask = true;
   let crystalZones: CrystalZone[] = [];
   let activeOrbs: Orb[] = [];
+  let labelOrbs: Orb[] = [];
   let activeEdges: ActiveEdge[] = [];
   let filter: FilteredGraph | undefined;
   let focus = new Set<string>();
@@ -247,6 +254,7 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
   let names: ReadonlyMap<string, string> | undefined;
   let labels: ReadonlyMap<string, string> = new Map();
   let initialFit = true;
+  let userAdjusted = false;
   const schedule = () => { frame ??= requestAnimationFrame(tick); };
   const assignCamera = (next: Camera) => {
     camera = next;
@@ -333,32 +341,39 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
     ctx.lineJoin = "round";
     ctx.lineWidth = 3;
     ctx.strokeStyle = colors.surface;
-    for (const { node, radius, name } of activeOrbs) {
-      const strong = focus.has(node.id) || node.kind === "crystal" || filter?.matches.has(node.id);
+    const occupied: { left: number; top: number; right: number; bottom: number }[] = [];
+    const overlapsLabel = (left: number, top: number, right: number, bottom: number) => occupied.some((box) =>
+      right + 8 > box.left && left - 8 < box.right && bottom + 6 > box.top && top - 6 < box.bottom);
+    const maxLabelWidth = 152;
+    for (const { node, radius, name } of labelOrbs) {
+      const focused = focus.has(node.id);
+      const strong = focused || node.kind === "crystal" || filter?.matches.has(node.id);
       if (!strong && !neighbors.has(node.id) && scale < 1.35) continue;
       const x = tx + node.x * scale, y = ty + node.y * scale + Math.max(3, radius * scale) + 5;
-      if (x < -70 || x > width + 70 || y < -14 || y > height) continue;
+      if (x < -maxLabelWidth / 2 || x > width + maxLabelWidth / 2 || y < -14 || y > height) continue;
       ctx.font = (strong ? 600 : 400) + " 11px system-ui, sans-serif";
+      const half = Math.min(maxLabelWidth, ctx.measureText(name).width) / 2;
+      const left = x - half, right = x + half, bottom = y + 14;
+      if (right < 0 || left > width || (!focused && overlapsLabel(left, y, right, bottom))) continue;
+      occupied.push({ left, top: y, right, bottom });
       ctx.fillStyle = strong ? colors.text : colors.muted;
-      ctx.strokeText(name, x, y, 152);
-      ctx.fillText(name, x, y, 152);
+      ctx.strokeText(name, x, y, maxLabelWidth);
+      ctx.fillText(name, x, y, maxLabelWidth);
     }
 
     ctx.font = "600 11px system-ui, sans-serif";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.lineWidth = 1;
-    const occupied: { left: number; top: number; right: number; bottom: number }[] = [];
     for (const cloud of clouds) {
       const x = tx + cloud.x * scale, y = ty + cloud.y * scale;
       if (x + cloud.rx * scale < 0 || x - cloud.rx * scale > width || y + cloud.ry * scale < 0 || y - cloud.ry * scale > height) continue;
       const w = Math.min(160, ctx.measureText(cloud.title).width) + 31;
       const left = Math.max(6, Math.min(width - w - 6, x - w / 2));
       const top = [y - cloud.ry * scale - 23, y + cloud.ry * scale].find((candidate) =>
-        candidate >= 8 && candidate + 23 <= height - 8 && occupied.every((box) =>
-          left + w < box.left || left > box.right || candidate + 26 < box.top || candidate > box.bottom));
+        candidate >= 8 && candidate + 23 <= height - 8 && !overlapsLabel(left, candidate, left + w, candidate + 23));
       if (top === undefined) continue;
-      occupied.push({ left, top, right: left + w + 4, bottom: top + 27 });
+      occupied.push({ left, top, right: left + w, bottom: top + 23 });
       const swatch = graphSwatch(cloud.cluster.palette);
       ctx.beginPath();
       ctx.arc(left + w - 11.5, top + 11.5, 11.5, -Math.PI / 2, Math.PI / 2);
@@ -408,14 +423,16 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
   }
 
   function resize() {
-    const width = canvas.clientWidth || viewport.width;
-    const height = canvas.clientHeight || viewport.height;
+    const { clientWidth, clientHeight } = canvas;
+    const width = clientWidth || viewport.width;
+    const height = clientHeight || viewport.height;
+    const sizeChanged = width !== viewport.width || height !== viewport.height;
     const rect = canvas.getBoundingClientRect();
     const zoom = rect.width ? rect.width / width : 1;
     const ratio = Math.min(2, (window.devicePixelRatio || 1) * zoom);
     const pixelsWide = Math.max(1, Math.round(width * ratio));
     const pixelsHigh = Math.max(1, Math.round(height * ratio));
-    if (canvas.width !== pixelsWide || canvas.height !== pixelsHigh || width !== viewport.width || height !== viewport.height) {
+    if (canvas.width !== pixelsWide || canvas.height !== pixelsHigh || sizeChanged) {
       viewport = { width, height };
       dpr = ratio;
       canvas.width = pixelsWide;
@@ -423,7 +440,7 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
       cloudDirty = true;
       schedule();
     }
-    if (initialFit && filter && canvas.clientWidth) {
+    if (!userAdjusted && filter && clientWidth && clientHeight && (initialFit || sizeChanged)) {
       assignCamera(fitCamera(activeOrbs, viewport));
       initialFit = false;
       schedule();
@@ -461,6 +478,9 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
         cloudDirty = true;
       }
       focus = new Set(focused);
+      const priority = (node: PositionedNode) => focus.has(node.id) ? 3 : next.matches.has(node.id) ? 2 : node.kind === "crystal" ? 1 : 0;
+      labelOrbs = [...activeOrbs].sort((a, b) => priority(b.node) - priority(a.node) ||
+        (b.node.level ?? 0) - (a.node.level ?? 0) || b.radius - a.radius);
       neighbors = new Set();
       for (const { from, to } of activeEdges) {
         if (focus.has(from.id)) neighbors.add(to.id);
@@ -487,18 +507,30 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
     },
     get camera() { return camera; },
     stopCamera() { motion = undefined; },
-    pan(x: number, y: number) { assignCamera({ x, y, scale: camera.scale }); schedule(); },
+    pan(x: number, y: number) {
+      userAdjusted = true;
+      motion = undefined;
+      assignCamera({ x, y, scale: camera.scale });
+      schedule();
+    },
     zoom(factor: number, point: GraphPoint = { x: 0, y: 0 }) {
+      userAdjusted = true;
       motion = undefined;
       const scale = Math.max(MIN_GRAPH_ZOOM, Math.min(MAX_GRAPH_ZOOM, camera.scale * factor));
       const ratio = scale / camera.scale;
       assignCamera({ scale, x: point.x - (point.x - camera.x) * ratio, y: point.y - (point.y - camera.y) * ratio });
       schedule();
     },
-    fit() { motion = undefined; assignCamera(fitCamera(activeOrbs, viewport)); schedule(); },
+    fit() {
+      userAdjusted = false;
+      motion = undefined;
+      assignCamera(fitCamera(activeOrbs, viewport));
+      schedule();
+    },
     jump(id: string) {
       const target = orbs.get(id)?.node;
       if (!target) return;
+      userAdjusted = true;
       if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
         const scale = Math.max(1, camera.scale);
         assignCamera({ x: -target.x * scale, y: -target.y * scale, scale });
@@ -506,6 +538,7 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
       schedule();
     },
     drag(node: PositionedNode, x: number, y: number) {
+      userAdjusted = true;
       dragged = true;
       node.x = node.fx = x;
       node.y = node.fy = y;

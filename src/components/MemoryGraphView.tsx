@@ -75,7 +75,7 @@ export function MemoryGraphView({ revision = 0, onOpenInExplorer }: {
     return <GraphWorkspace key={key} fullGraph={data.graph} limited={data.limited} failures={data.failures}
       documents={data.documents} onRefresh={refresh} onOpenInExplorer={onOpenInExplorer} />;
   }
-  return <section className="app-panel flex min-h-[560px] items-center justify-center p-6">
+  return <section className="app-panel flex min-h-[400px] min-w-0 flex-1 items-center justify-center p-6">
     <div className="flex flex-col items-center gap-3 text-center">
       <p role={loaded?.key === key && !data ? "alert" : "status"} className="text-[13px] text-muted">
         {t(loaded?.key !== key ? "memory.graphLoading" : data ? "memory.graphEmpty" : "memory.graphLoadFailed")}
@@ -235,13 +235,13 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
 
   const popoverCluster = popover?.cluster ? clusterById.get(popover.cluster) : undefined;
   const summary = popover?.summary || popover?.abstract;
-  return <section className="app-panel min-w-0 overflow-hidden" aria-label={t("memory.graph")}>
-    {(limited || failures > 0) && <div role="status" className="border-b border-border-subtle px-3 py-2 text-[12px] text-muted">
+  return <section className="app-panel flex min-h-min min-w-0 flex-1 flex-col overflow-hidden" aria-label={t("memory.graph")}>
+    {(limited || failures > 0) && <div role="status" className="shrink-0 border-b border-border-subtle px-3 py-2 text-[12px] text-muted">
       {limited && <p>{t("memory.graphLimited")}</p>}
       {failures > 0 && <p>{t("memory.graphPartial")}</p>}
     </div>}
-    <div className="flex min-w-0 flex-col lg:flex-row">
-      <div className="relative isolate h-[calc(100vh-270px)] min-h-[560px] min-w-0 flex-1 overflow-hidden bg-background"
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:min-h-[400px] lg:flex-row">
+      <div className="relative isolate min-h-[360px] min-w-0 flex-1 overflow-hidden bg-background"
         style={{ backgroundImage: graphBackdrop, backgroundSize: "100% 100%, 18px 18px" }}>
         <canvas ref={canvas} role="img" aria-label={t("memory.graphCanvas")}
           className={cn("absolute inset-0 h-full w-full touch-none select-none", grabbing ? "cursor-grabbing" : "cursor-grab")}
@@ -307,7 +307,7 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
           </div>
         </div>}
       </div>
-      <aside aria-label={t("memory.graphLedger")} className="flex w-full min-w-0 shrink-0 flex-col border-t border-border-subtle bg-surface lg:h-[calc(100vh-270px)] lg:min-h-[560px] lg:w-[344px] lg:border-l lg:border-t-0">
+      <aside aria-label={t("memory.graphLedger")} className="flex max-h-[420px] w-full min-w-0 shrink-0 flex-col overflow-hidden border-t border-border-subtle bg-surface lg:h-auto lg:max-h-none lg:min-h-0 lg:w-80 lg:contain-size lg:border-l lg:border-t-0 xl:w-[360px] 2xl:w-[400px]">
         <RankedLedger nodes={ranked} visibleIds={visibleIds} names={names} clusters={clusterById}
           selected={selectedNode?.id} onJump={jump} edgeCount={filtered.edges.length} clusterCount={activeClusters.length} />
         {selectedNode && <GraphInspector key={selectedNode.id} node={selectedNode} nodes={byId} edges={attached} documents={documents}
@@ -375,7 +375,7 @@ function RankedLedger({ nodes, visibleIds, names, clusters, selected, onJump, ed
   useEffect(() => { if (listRef.current) listRef.current.scrollTop = 0; }, [tab, index, visibleIds]);
 
   return <section className={cn("flex min-h-0 flex-col", !selected && "flex-1")}>
-    <header className="space-y-2 border-b border-border-subtle px-3 py-2.5">
+    <header className="shrink-0 space-y-2 border-b border-border-subtle px-3 py-2.5">
       <h3 className="text-[14px] font-semibold text-primary">{t("memory.graphLedger")}</h3>
       <div className="flex flex-wrap gap-1" role="group" aria-label={t("memory.graphLedger")}>
         {ledgerTabs.map((value) => <button key={value} type="button" aria-pressed={value === tab}
@@ -390,7 +390,7 @@ function RankedLedger({ nodes, visibleIds, names, clusters, selected, onJump, ed
       </p>
     </header>
     {!entries.length && <p className="p-3 text-[12px] text-muted">{t("memory.graphNoMatches")}</p>}
-    <ul ref={listRef} className={cn("space-y-0.5 overflow-auto px-2 py-1.5", selected ? "max-h-32" : "max-h-72 lg:max-h-none")}>
+    <ul ref={listRef} className={cn("min-h-0 space-y-0.5 overflow-auto px-2 py-1.5", selected ? "max-h-32" : "flex-1")}>
       {entries.slice(index * LEDGER_PAGE_SIZE, (index + 1) * LEDGER_PAGE_SIZE).map((node) => <li key={node.id}>
         <button type="button" aria-label={names.get(node.id)} aria-pressed={selected === node.id} onClick={() => onJump(node.id)}
           className={cn("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-hover",
@@ -404,7 +404,7 @@ function RankedLedger({ nodes, visibleIds, names, clusters, selected, onJump, ed
         </button>
       </li>)}
     </ul>
-    {pages > 1 && <div className="flex items-center justify-end gap-1 border-t border-border-subtle px-2 py-1 text-[11px] tabular-nums text-muted">
+    {pages > 1 && <div className="flex shrink-0 items-center justify-end gap-1 border-t border-border-subtle px-2 py-1 text-[11px] tabular-nums text-muted">
       <IconButton icon={ChevronLeft} label={t("memory.graphPreviousPage")} onClick={() => setPage(index - 1)} disabled={index === 0} />
       <span>{t("memory.graphPage", { page: index + 1, pages })}</span>
       <IconButton icon={ChevronRight} label={t("memory.graphNextPage")} onClick={() => setPage(index + 1)} disabled={index + 1 === pages} />

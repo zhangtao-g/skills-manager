@@ -469,7 +469,7 @@ export function computeRadialLayout(nodes: MemoryGraphNode[], edges: MemoryGraph
   };
   const ordered = [...nodes].sort(order);
   const roots = ordered.filter(({ kind }) => kind === "root");
-  roots.forEach((node, index) => place(node, origin, roots.length > 1 ? 56 : 0, turn * index / roots.length));
+  roots.forEach((node, index) => place(node, origin, roots.length > 1 ? 84 : 0, turn * index / roots.length));
   for (const node of ordered) {
     if (node.kind === "root") continue;
     const id = node.cluster ?? "";
@@ -491,14 +491,15 @@ export function computeRadialLayout(nodes: MemoryGraphNode[], edges: MemoryGraph
     if (score > (preferred.get(leaf.id)?.score ?? 0)) preferred.set(leaf.id, { id: hub.id, score });
   }
   const groupIds = [...groups.keys()].sort((a, b) => groups.get(b)!.length - groups.get(a)!.length || a.localeCompare(b));
-  const footprints = groupIds.map((id) => 56 + 21 * Math.sqrt(groups.get(id)!.length));
+  const footprints = groupIds.map((id) => 84 + 32 * Math.sqrt(groups.get(id)!.length));
   const rings: { id: string; angle: number; orbit: number }[] = [];
-  let inner = 68;
+  let inner = 112;
+  const orbitSpacing = 1.8;
   for (let start = 0; start < groupIds.length;) {
     const largest = footprints[start];
     const minimumArc = footprints.slice(start, start + 8).reduce((sum, radius) => sum + 2 * radius, 0);
-    const orbit = groupIds.length === 1 ? 0 : Math.max(inner + largest, minimumArc / turn * 1.35);
-    const budget = turn * orbit / 1.35;
+    const orbit = groupIds.length === 1 ? 0 : Math.max(inner + largest, minimumArc / turn * orbitSpacing);
+    const budget = turn * orbit / orbitSpacing;
     let end = start + 1;
     let perimeter = largest * 2;
     while (end < groupIds.length && perimeter + 2 * footprints[end] <= budget + 0.001) {
@@ -511,17 +512,17 @@ export function computeRadialLayout(nodes: MemoryGraphNode[], edges: MemoryGraph
       rings.push({ id: groupIds[i], angle, orbit });
       arc += 2 * footprints[i];
     }
-    inner = orbit + largest + 36;
+    inner = orbit + largest + 90;
     start = end;
   }
   for (const { id, angle, orbit } of rings) {
     const group = groups.get(id)!;
     const center = { x: origin.x + orbit * Math.cos(angle), y: origin.y + orbit * Math.sin(angle) };
     const hubs = group.filter(isHub);
-    const centralRadius = roots.length && !orbit ? 96 : 0;
+    const centralRadius = roots.length && !orbit ? 132 : 0;
     if (hubs.length) place(hubs[0], center, centralRadius, angle);
-    for (let start = 1, ring = 96; start < hubs.length; ring += 66) {
-      const count = Math.min(hubs.length - start, Math.floor(turn * ring / 70));
+    for (let start = 1, ring = 132; start < hubs.length; ring += 96) {
+      const count = Math.min(hubs.length - start, Math.floor(turn * ring / 104));
       for (let i = 0; i < count; i++) place(hubs[start + i], center, ring + centralRadius, angle + turn * i / count);
       start += count;
     }
@@ -538,9 +539,9 @@ export function computeRadialLayout(nodes: MemoryGraphNode[], edges: MemoryGraph
       const anchor = positioned.get(anchorId) ?? center;
       const outward = anchor.x === center.x && anchor.y === center.y
         ? angle : Math.atan2(anchor.y - center.y, anchor.x - center.x);
-      const spread = orbit || hubs.length > 1 ? Math.PI * 1.2 : turn;
-      for (let start = 0, ring = roots.length && !orbit && !anchorId ? 120 : 52; start < leaves.length; ring += 36) {
-        const count = Math.min(leaves.length - start, Math.floor(spread * ring / 28));
+      const spread = orbit || hubs.length > 1 ? Math.PI * 1.45 : turn;
+      for (let start = 0, ring = roots.length && !orbit && !anchorId ? 164 : 74; start < leaves.length; ring += 56) {
+        const count = Math.min(leaves.length - start, Math.floor(spread * ring / 44));
         for (let i = 0; i < count; i++) {
           place(leaves[start + i], anchor, ring, outward + spread * ((i + 0.5) / count - 0.5));
         }
@@ -552,7 +553,7 @@ export function computeRadialLayout(nodes: MemoryGraphNode[], edges: MemoryGraph
 }
 
 export function createForceLayout(nodes: PositionedNode[], edges: MemoryGraphEdge[], width: number, height: number) {
-  const cellSize = 84;
+  const cellSize = 136;
   const columns = 2 ** 26;
   const grid = new Map<number, number>();
   const next = new Int32Array(nodes.length);
@@ -578,7 +579,7 @@ export function createForceLayout(nodes: PositionedNode[], edges: MemoryGraphEdg
     if (i === undefined || j === undefined) return [];
     const sameCluster = membership[i] !== undefined && membership[i] === membership[j];
     return [{
-      i, j, rest: (kind === "crystal" ? 48 : kind === "hierarchy" ? 105 : 82) + radii[i] + radii[j],
+      i, j, rest: (kind === "crystal" ? 94 : kind === "hierarchy" ? 168 : 134) + radii[i] + radii[j],
       strength: (kind === "hierarchy" && !sameCluster ? 0.003 : 0.016) * Math.min(3, Math.sqrt(weight)),
     }];
   });
@@ -606,7 +607,7 @@ export function createForceLayout(nodes: PositionedNode[], edges: MemoryGraphEdg
       const key = x * columns + y;
       next[i] = grid.get(key) ?? -1;
       grid.set(key, i);
-      const gravity = node.kind === "root" ? 0.03 : membership[i] ? 0.001 : 0.003;
+      const gravity = node.kind === "root" ? 0.02 : membership[i] ? 0.0005 : 0.0018;
       forceX[i] = (width / 2 - node.x) * gravity;
       forceY[i] = (height / 2 - node.y) * gravity;
       const cluster = membership[i];
@@ -620,7 +621,7 @@ export function createForceLayout(nodes: PositionedNode[], edges: MemoryGraphEdg
     nodes.forEach((node, i) => {
       const cluster = membership[i];
       if (cluster) {
-        const cohesion = node.kind === "crystal" ? 0.004 : 0.009;
+        const cohesion = node.kind === "crystal" ? 0.0025 : 0.0055;
         forceX[i] += (cluster.x / cluster.weight - node.x) * cohesion;
         forceY[i] += (cluster.y / cluster.weight - node.y) * cohesion;
       }
@@ -632,8 +633,8 @@ export function createForceLayout(nodes: PositionedNode[], edges: MemoryGraphEdg
             const squared = dx * dx + dy * dy;
             if (squared >= cellSize * cellSize) continue;
             const distance = Math.sqrt(squared);
-            const overlap = Math.max(0, radii[i] + radii[j] + 9 - distance);
-            applyPair(i, j, dx, dy, (-700 / (squared + 30) - overlap * 0.24) / distance);
+            const overlap = Math.max(0, radii[i] + radii[j] + 26 - distance);
+            applyPair(i, j, dx, dy, (-1500 / (squared + 64) - overlap * 0.24) / distance);
           }
         }
       }

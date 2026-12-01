@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Layout } from "../components/Layout";
 import { MCP_CHANGED_EVENT } from "../hooks/useMcp";
 import type { McpSnapshot } from "../lib/mcp";
 import { MEMORY_ROOT, normalizeMemoryUri, type MemorySnapshot } from "../lib/memory";
@@ -15,6 +17,9 @@ import { GlobalMemory } from "./GlobalMemory";
 const { invoke, openUrl } = vi.hoisted(() => ({ invoke: vi.fn(), openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
+vi.mock("../components/Sidebar", () => ({ Sidebar: () => null }));
+vi.mock("../components/CommandPalette", () => ({ CommandPalette: () => null }));
+vi.mock("../context/AppContext", () => ({ useApp: () => ({ refreshAppData: vi.fn() }) }));
 vi.mock("../i18n", () => ({ default: { t: (key: string) => key } }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({
   t: (key: string, values?: { source: string; count: number }) =>
@@ -149,6 +154,7 @@ function mockGraphCanvas() {
   const addColorStop = vi.fn();
   const gradient = vi.fn(() => ({ addColorStop }));
   const drawImage = vi.fn<(layer: HTMLCanvasElement) => void>();
+  const fillText = vi.fn<CanvasRenderingContext2D["fillText"]>();
   const ellipse = vi.fn<CanvasRenderingContext2D["ellipse"]>();
   const setLineDash = vi.fn<CanvasRenderingContext2D["setLineDash"]>();
   const stroke = vi.fn(function (this: CanvasRenderingContext2D) {
@@ -158,9 +164,9 @@ function mockGraphCanvas() {
   vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
     drawImage, createRadialGradient: gradient, measureText: () => ({ width: 80 }), setTransform: noop, clearRect: noop,
     translate: noop, scale: noop, save: noop, restore: noop, fillRect: noop, beginPath: noop, arc: noop, closePath: noop,
-    stroke, ellipse, setLineDash, fill: noop, moveTo: noop, lineTo: noop, strokeText: noop, fillText: noop,
+    stroke, ellipse, setLineDash, fill: noop, moveTo: noop, lineTo: noop, strokeText: noop, fillText,
   } as unknown as CanvasRenderingContext2D);
-  return { addColorStop, drawImage, ellipse, gradient, setLineDash, stroke };
+  return { addColorStop, drawImage, ellipse, fillText, gradient, setLineDash, stroke };
 }
 
 function driveGraphFrames() {
@@ -257,6 +263,32 @@ describe("memory graph builder and layouts", () => {
     expect(computeRadialLayout([personal], [], 960, 560)[0]).toMatchObject({ x: 480, y: 280 });
   });
 
+  it("spreads a crowded crystal fan across rings while keeping its nearest leaves close", () => {
+    const leaves = Array.from({ length: 16 }, (_, index): MemoryGraph["nodes"][number] => ({
+      id: "leaf-" + String(index).padStart(2, "0"), label: "Leaf " + index, kind: "memory", degree: 1, cluster: "work",
+    }));
+    const nodes: MemoryGraph["nodes"] = [
+      { id: "root-a", label: "Root A", kind: "root", degree: 0 },
+      { id: "root-b", label: "Root B", kind: "root", degree: 0 },
+      { id: "other", label: "Other crystal", kind: "crystal", degree: 0, cluster: "personal" },
+      { id: "work", label: "Work crystal", kind: "crystal", degree: leaves.length, cluster: "work" },
+      ...leaves,
+    ];
+    const edges = leaves.map(({ id }): MemoryGraph["edges"][number] => ({
+      id, source: id, target: "work", kind: "crystal", weight: 1,
+    }));
+    const layout = computeRadialLayout(nodes, edges, 0, 0);
+    const [rootA, rootB, other, work, ...fan] = layout;
+    const distance = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
+    expect(computeRadialLayout(nodes, edges, 0, 0)).toEqual(layout);
+    expect(Math.hypot(rootA.x, rootA.y)).toBeCloseTo(84);
+    expect(distance(rootA, rootB)).toBeCloseTo(168);
+    expect(distance(work, other)).toBeGreaterThan(500);
+    expect(distance(work, fan[0])).toBeCloseTo(74);
+    expect(distance(work, fan[7])).toBeCloseTo(130);
+    expect(distance(fan[0], fan[1])).toBeGreaterThan(44);
+  });
+
   it("requests only the relation index and paginated trees, advancing by the actual page size", async () => {
     invoke.mockImplementation(async (_, { request: { path } }) => {
       const url = new URL(path, "http://localhost");
@@ -325,6 +357,79 @@ describe("memory graph builder and layouts", () => {
     scene.dispose();
   });
 
+  it("refits on resize until the user moves the camera and resumes after Fit", () => {
+    const canvas = document.createElement("canvas");
+    let width = 420, height = 360;
+    Object.defineProperties(canvas, { clientWidth: { get: () => width }, clientHeight: { get: () => height } });
+    const graph = buildMemoryGraph({ trees, relationsJson: crystalRelations });
+    const reportZoom = vi.fn();
+    const scene = createMemoryGraphCanvas(canvas, graph, false, reportZoom);
+    scene.setScene({ nodes: graph.nodes, edges: graph.edges, matches: new Set() }, new Set(), new Map(), new Map());
+    const compact = scene.camera;
+    width = 1240;
+    height = 900;
+    scene.resize();
+    const wide = scene.camera;
+    expect(wide.scale).toBeGreaterThan(compact.scale);
+    expect(wide.scale).toBeLessThanOrEqual(1.05);
+    expect(reportZoom).toHaveBeenLastCalledWith(Math.round(wide.scale * 100));
+
+    scene.pan(24, -20);
+    scene.zoom(1.25);
+    const manual = scene.camera;
+    width = 420;
+    height = 360;
+    scene.resize();
+    expect(scene.camera).toEqual(manual);
+    scene.fit();
+    expect(scene.camera).toEqual(compact);
+    width = 1240;
+    height = 900;
+    scene.resize();
+    expect(scene.camera).toEqual(wide);
+    scene.dispose();
+  });
+
+  it("keeps focused and matched labels ahead of crystals and reveals other labels when zoomed in", () => {
+    const { fillText } = mockGraphCanvas();
+    const { paintFrame } = driveGraphFrames();
+    const graph: MemoryGraph = {
+      nodes: [
+        { id: "higher", label: "Higher", kind: "crystal", degree: 1, level: 3 },
+        { id: "lower", label: "Lower", kind: "crystal", degree: 1, level: 1 },
+        { id: "match", label: "Match", kind: "memory", degree: 2 },
+      ],
+      edges: ["higher", "lower"].map((target) => ({
+        id: target, source: "match", target, kind: "crystal", weight: 1,
+      })),
+      clusters: [],
+    };
+    const canvas = document.createElement("canvas");
+    const scene = createMemoryGraphCanvas(canvas, graph, false, vi.fn());
+    const kinds = new Set<GraphNodeKind>(["crystal", "memory"]);
+    const all = filterMemoryGraph(graph, "", kinds);
+    scene.setScene(all, new Set(), new Map(), new Map());
+    const [, lower, match] = computeRadialLayout(graph.nodes, graph.edges, 0, 0).map((point) => scene.hit(point)!);
+    scene.drag(lower, 48, 0);
+    scene.drag(match, -48, 0);
+    scene.finishDrag();
+    scene.zoom(0.5);
+    const labels = () => {
+      fillText.mockClear();
+      paintFrame();
+      return fillText.mock.calls.map(([label]) => label);
+    };
+    expect(labels()).toEqual(["Higher"]);
+    const filtered = filterMemoryGraph(graph, "Match", kinds);
+    scene.setScene(filtered, new Set(), new Map(), new Map());
+    expect(labels()).toEqual(["Match"]);
+    scene.setScene(filtered, new Set(["lower"]), new Map(), new Map());
+    expect(labels()).toEqual(["Lower"]);
+    scene.zoom(4);
+    expect(labels()).toEqual(["Lower", "Match", "Higher"]);
+    scene.dispose();
+  });
+
   it("bounds crystal territories to nearby evidence and paints them without cluster mists", () => {
     const { addColorStop, ellipse } = mockGraphCanvas();
     const { paintFrame } = driveGraphFrames();
@@ -359,12 +464,40 @@ describe("memory graph builder and layouts", () => {
 
     scene.setScene(filterMemoryGraph(graph, "", new Set(["crystal"])), new Set(), new Map(), new Map());
     paintFrame();
-    expect(ellipse).toHaveBeenLastCalledWith(480 + crystal.x, 280 + crystal.y, 58, 58, 0, 0, 2 * Math.PI);
+    expect(ellipse).toHaveBeenLastCalledWith(480 + crystal.x, 280 + crystal.y, 74, 74, 0, 0, 2 * Math.PI);
     scene.dispose();
   });
 });
 
 describe("Global Memory", () => {
+  it("renders fluid Studio, Explorer and graph panels inside the right pane", async () => {
+    await act(async () => root.render(<MemoryRouter>
+      <Routes><Route element={<Layout />}><Route index element={<GlobalMemory />} /></Route></Routes>
+    </MemoryRouter>));
+    const page = host.querySelector(".app-page")!;
+    const rightPane = page.parentElement!.parentElement!.parentElement!;
+    const iframe = page.querySelector("iframe")!;
+    expect(rightPane.classList.contains("min-w-0")).toBe(true);
+    expect(page.classList.contains("flex-1")).toBe(true);
+    expect(iframe.classList.contains("flex-1")).toBe(true);
+    expect(iframe.parentElement!.classList.contains("flex-1")).toBe(true);
+    const studio = host.innerHTML;
+
+    await click("memory.explorer");
+    expect(page.querySelector("ul")!.classList.contains("overflow-y-auto")).toBe(true);
+    expect(page.querySelector("ul")!.classList.contains("lg:max-h-none")).toBe(true);
+    await click("memory.graph");
+    const canvas = page.querySelector("canvas")!;
+    const ledger = page.querySelector("aside")!;
+    expect(canvas.parentElement!.classList.contains("flex-1")).toBe(true);
+    expect(ledger.classList.contains("lg:w-80")).toBe(true);
+    expect(ledger.querySelector("ul")!.classList.contains("min-h-0")).toBe(true);
+    for (const fixedClass of [
+      "min-w-[600px]", "max-w-[1200px]", "min-h-[640px]", "min-h-[560px]",
+      "h-[calc(100vh-270px)]", "h-[calc(100vh-220px)]",
+    ]) expect(studio + host.innerHTML).not.toContain(fixedClass);
+  });
+
   it("embeds the running Studio, reloads it, and opens the browser fallback", async () => {
     await render();
     const iframe = host.querySelector("iframe");
@@ -457,6 +590,8 @@ describe("Global Memory", () => {
       ? { result: crystalRelations } : original(command, args));
     const { addColorStop, drawImage, ellipse, setLineDash, stroke } = mockGraphCanvas();
     const { paintFrame } = driveGraphFrames();
+    vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(960);
+    vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(560);
     const createElement = vi.spyOn(document, "createElement");
     const canvasAllocations = () => createElement.mock.calls.filter(([tag]) => tag === "canvas").length;
     await render();
