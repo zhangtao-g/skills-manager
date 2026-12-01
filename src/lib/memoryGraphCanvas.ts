@@ -9,10 +9,20 @@ type Camera = GraphPoint & { scale: number };
 type FilteredGraph = ReturnType<typeof filterMemoryGraph>;
 type SpriteHue = keyof typeof MORANDI_SILK_PALETTE | "crystal";
 type Orb = { node: PositionedNode; radius: number; hue: SpriteHue; name: string };
+type ActiveEdge = { from: PositionedNode; to: PositionedNode; warm: boolean };
+type CrystalZone = GraphPoint & { crystalId: string; rx: number; ry: number };
 type Cloud = { cluster: MemoryGraphCluster; x: number; y: number; rx: number; ry: number; title: string };
 type CloudBounds = GraphPoint & { width: number; height: number };
 
 const ROSE_GOLD = { mist: "216, 142, 125", pearl: "#d99b87", shade: "#935a56", speck: "#fff6e9", light: "#f3c9b8" };
+const roseGold = (alpha: number) => `rgba(${ROSE_GOLD.mist}, ${alpha})`;
+const CRYSTAL_TERRITORY = {
+  center: roseGold(0.17), middle: roseGold(0.09), edge: roseGold(0),
+  contour: roseGold(0.42), focusedContour: roseGold(0.68), dimmedContour: roseGold(0.16),
+};
+const MIN_CRYSTAL_RADIUS = 58;
+const MAX_CRYSTAL_RADIUS = 190;
+const CRYSTAL_PADDING = 32;
 const PEARL_LIGHT = { speck: "#fffdfa", light: "#f3edf0", outline: "rgba(255, 255, 255, 0.48)" };
 const GLINT = { center: "rgba(255, 255, 255, 0.94)", edge: "rgba(255, 255, 255, 0)" };
 const WARM_EDGE = "#bc7a71";
@@ -26,6 +36,7 @@ export const graphBackdrop = "radial-gradient(ellipse at 48% 46%, var(--color-su
   "radial-gradient(circle, var(--color-border-subtle) 0.8px, transparent 1px)";
 export const graphSwatch = (palette?: string) => MORANDI_SILK_PALETTE[clusterPalette(palette)].pearl;
 export const crystalSwatch = ROSE_GOLD.pearl;
+export const crystalTerritorySwatch = { backgroundColor: CRYSTAL_TERRITORY.center, borderColor: CRYSTAL_TERRITORY.contour };
 
 function fitCamera(orbs: Orb[], { width, height }: Viewport): Camera {
   if (!orbs.length) return { x: 0, y: 0, scale: 1 };
@@ -99,6 +110,35 @@ function buildClouds(orbs: Orb[], clusters: MemoryGraphCluster[], labels: Readon
   });
 }
 
+function buildCrystalZones(orbs: Orb[], edges: ActiveEdge[]): CrystalZone[] {
+  const cores = new Map<string, { node: PositionedNode; left: number; right: number; top: number; bottom: number }>();
+  for (const { node } of orbs) {
+    if (node.kind === "crystal") cores.set(node.id, { node, left: node.x, right: node.x, top: node.y, bottom: node.y });
+  }
+  if (!cores.size) return [];
+
+  const include = (crystalId: string, { x, y }: PositionedNode) => {
+    const core = cores.get(crystalId);
+    if (!core || Math.hypot(x - core.node.x, y - core.node.y) > MAX_CRYSTAL_RADIUS - CRYSTAL_PADDING) return;
+    core.left = Math.min(core.left, x);
+    core.right = Math.max(core.right, x);
+    core.top = Math.min(core.top, y);
+    core.bottom = Math.max(core.bottom, y);
+  };
+  for (const { from, to, warm } of edges) {
+    if (!warm) continue;
+    include(from.id, to);
+    include(to.id, from);
+  }
+
+  // The diagonal of the evidence bounds fits inside the ellipse with room for the veil to fade.
+  const radius = (span: number) => Math.max(MIN_CRYSTAL_RADIUS, Math.min(MAX_CRYSTAL_RADIUS, span * Math.SQRT1_2 + CRYSTAL_PADDING));
+  return Array.from(cores, ([crystalId, { left, right, top, bottom }]) => ({
+    crystalId, x: (left + right) / 2, y: (top + bottom) / 2,
+    rx: radius(right - left), ry: radius(bottom - top),
+  }));
+}
+
 const lobes = [
   { x: 0, y: 0, size: 1, alpha: 0.09 },
   { x: -0.46, y: -0.18, size: 0.68, alpha: 0.07 },
@@ -106,8 +146,8 @@ const lobes = [
   { x: 0.1, y: -0.35, size: 0.62, alpha: 0.05 },
 ];
 
-function paintCloudLayer(layer: HTMLCanvasElement, clouds: Cloud[], canvas: HTMLCanvasElement, dpr: number): CloudBounds | undefined {
-  if (!clouds.length) {
+function paintCloudLayer(layer: HTMLCanvasElement, clouds: Cloud[], zones: CrystalZone[], canvas: HTMLCanvasElement, dpr: number): CloudBounds | undefined {
+  if (!clouds.length && !zones.length) {
     layer.width = layer.height = 0;
     return;
   }
@@ -118,6 +158,12 @@ function paintCloudLayer(layer: HTMLCanvasElement, clouds: Cloud[], canvas: HTML
     top = Math.min(top, y - ry * 1.1);
     bottom = Math.max(bottom, y + ry * 1.1);
   }
+  for (const { x, y, rx, ry } of zones) {
+    left = Math.min(left, x - rx);
+    right = Math.max(right, x + rx);
+    top = Math.min(top, y - ry);
+    bottom = Math.max(bottom, y + ry);
+  }
   // Keep the cached bitmap within one viewport's pixel budget, even for a very wide graph.
   const width = right - left;
   const height = bottom - top;
@@ -126,6 +172,7 @@ function paintCloudLayer(layer: HTMLCanvasElement, clouds: Cloud[], canvas: HTML
   layer.height = Math.max(1, Math.floor(height * scale));
   const ctx = layer.getContext("2d")!;
   ctx.setTransform(layer.width / width, 0, 0, layer.height / height, -left * layer.width / width, -top * layer.height / height);
+  ctx.globalAlpha = zones.length ? 0.82 : 1;
   for (const { cluster, x, y, rx, ry } of clouds) {
     const { mist } = MORANDI_SILK_PALETTE[clusterPalette(cluster.palette)];
     for (const lobe of lobes) {
@@ -140,6 +187,19 @@ function paintCloudLayer(layer: HTMLCanvasElement, clouds: Cloud[], canvas: HTML
       ctx.fillRect(-1, -1, 2, 2);
       ctx.restore();
     }
+  }
+  ctx.globalAlpha = 1;
+  for (const { x, y, rx, ry } of zones) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(rx, ry);
+    const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    gradient.addColorStop(0, CRYSTAL_TERRITORY.center);
+    gradient.addColorStop(0.53, CRYSTAL_TERRITORY.middle);
+    gradient.addColorStop(1, CRYSTAL_TERRITORY.edge);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
   }
   return { x: left, y: top, width, height };
 }
@@ -176,8 +236,10 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
   let cloudDirty = true;
   let clouds: Cloud[] = [];
   let cloudBounds: CloudBounds | undefined;
+  let showCrystalMask = true;
+  let crystalZones: CrystalZone[] = [];
   let activeOrbs: Orb[] = [];
-  let activeEdges: { from: PositionedNode; to: PositionedNode; warm: boolean }[] = [];
+  let activeEdges: ActiveEdge[] = [];
   let filter: FilteredGraph | undefined;
   let focus = new Set<string>();
   let neighbors = new Set<string>();
@@ -199,7 +261,8 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
     if (!ctx) return;
     if (cloudDirty) {
       clouds = buildClouds(activeOrbs, graph.clusters, labels);
-      cloudBounds = paintCloudLayer(layer, clouds, canvas, dpr);
+      crystalZones = showCrystalMask ? buildCrystalZones(activeOrbs, activeEdges) : [];
+      cloudBounds = paintCloudLayer(layer, clouds, crystalZones, canvas, dpr);
       cloudDirty = false;
     }
     const { width, height } = viewport;
@@ -211,6 +274,22 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
     if (cloudBounds) {
       const { x, y, width, height } = cloudBounds;
       ctx.drawImage(layer, tx + x * scale, ty + y * scale, width * scale, height * scale);
+    }
+    if (crystalZones.length) {
+      ctx.save();
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1.1;
+      for (const zone of crystalZones) {
+        const x = tx + zone.x * scale, y = ty + zone.y * scale;
+        const rx = zone.rx * scale, ry = zone.ry * scale;
+        if (x + rx < 0 || x - rx > width || y + ry < 0 || y - ry > height) continue;
+        ctx.strokeStyle = focus.has(zone.crystalId) ? CRYSTAL_TERRITORY.focusedContour
+          : focus.size && !neighbors.has(zone.crystalId) ? CRYSTAL_TERRITORY.dimmedContour : CRYSTAL_TERRITORY.contour;
+        ctx.beginPath();
+        ctx.ellipse(x, y, rx, ry, 0, 0, 2 * Math.PI);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
     for (const lit of [false, true]) {
       if (lit && !focus.size) break;
@@ -352,7 +431,14 @@ export function createMemoryGraphCanvas(canvas: HTMLCanvasElement, graph: Memory
   }
 
   return {
-    setScene(next: FilteredGraph, focused: ReadonlySet<string>, nodeNames: ReadonlyMap<string, string>, clusterLabels: ReadonlyMap<string, string>) {
+    setScene(
+      next: FilteredGraph, focused: ReadonlySet<string>, nodeNames: ReadonlyMap<string, string>, clusterLabels: ReadonlyMap<string, string>,
+      crystalMask = true,
+    ) {
+      if (showCrystalMask !== crystalMask) {
+        showCrystalMask = crystalMask;
+        cloudDirty = true;
+      }
       if (names !== nodeNames) {
         names = nodeNames;
         for (const [id, orb] of orbs) orb.name = names.get(id) ?? orb.node.label;

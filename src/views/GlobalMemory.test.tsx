@@ -6,7 +6,8 @@ import { MCP_CHANGED_EVENT } from "../hooks/useMcp";
 import type { McpSnapshot } from "../lib/mcp";
 import { MEMORY_ROOT, normalizeMemoryUri, type MemorySnapshot } from "../lib/memory";
 import {
-  buildMemoryGraph, computeRadialLayout, filterMemoryGraph, graphNodeRadius, loadMemoryGraph, stepForceLayout, type GraphNodeKind,
+  buildMemoryGraph, computeRadialLayout, filterMemoryGraph, graphNodeRadius, loadMemoryGraph, stepForceLayout,
+  type GraphNodeKind, type MemoryGraph,
 } from "../lib/memoryGraph";
 import { createMemoryGraphCanvas } from "../lib/memoryGraphCanvas";
 import { GlobalMemory } from "./GlobalMemory";
@@ -144,6 +145,38 @@ async function click(label: string) {
   await act(async () => button!.click());
 }
 
+function mockGraphCanvas() {
+  const addColorStop = vi.fn();
+  const gradient = vi.fn(() => ({ addColorStop }));
+  const drawImage = vi.fn<(layer: HTMLCanvasElement) => void>();
+  const ellipse = vi.fn<CanvasRenderingContext2D["ellipse"]>();
+  const setLineDash = vi.fn<CanvasRenderingContext2D["setLineDash"]>();
+  const stroke = vi.fn(function (this: CanvasRenderingContext2D) {
+    return { color: this.strokeStyle, width: this.lineWidth };
+  });
+  const noop = () => undefined;
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
+    drawImage, createRadialGradient: gradient, measureText: () => ({ width: 80 }), setTransform: noop, clearRect: noop,
+    translate: noop, scale: noop, save: noop, restore: noop, fillRect: noop, beginPath: noop, arc: noop, closePath: noop,
+    stroke, ellipse, setLineDash, fill: noop, moveTo: noop, lineTo: noop, strokeText: noop, fillText: noop,
+  } as unknown as CanvasRenderingContext2D);
+  return { addColorStop, drawImage, ellipse, gradient, setLineDash, stroke };
+}
+
+function driveGraphFrames() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let next = 0;
+  let time = 0;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++next, callback); return next; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  function paintFrame() {
+    const [id, callback] = frames.entries().next().value!;
+    frames.delete(id);
+    callback(time += 16);
+  }
+  return { frames, paintFrame };
+}
+
 describe("memory graph builder and layouts", () => {
   const input = {
     trees, relationsJson: JSON.stringify(relations),
@@ -258,43 +291,75 @@ describe("memory graph builder and layouts", () => {
   });
 
   it("caps Canvas pixel density, reuses gradients and stops scheduling frames after settling", () => {
-    const gradient = vi.fn(() => ({ addColorStop: vi.fn() }));
-    const drawImage = vi.fn<(layer: HTMLCanvasElement) => void>();
-    const noop = () => undefined;
-    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue({
-      drawImage, createRadialGradient: gradient, measureText: () => ({ width: 80 }), setTransform: noop, clearRect: noop,
-      translate: noop, scale: noop, save: noop, restore: noop, fillRect: noop, beginPath: noop, arc: noop, closePath: noop,
-      stroke: noop, fill: noop, moveTo: noop, lineTo: noop, strokeText: noop, fillText: noop,
-    } as unknown as CanvasRenderingContext2D);
-    const frames = new Map<number, FrameRequestCallback>();
-    let next = 0;
-    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { frames.set(++next, callback); return next; });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    const { drawImage, gradient, setLineDash, stroke } = mockGraphCanvas();
+    const { frames, paintFrame } = driveGraphFrames();
     vi.stubGlobal("devicePixelRatio", 3);
     const canvas = document.createElement("canvas");
     Object.defineProperties(canvas, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
     const graph = buildMemoryGraph({ trees, relationsJson: crystalRelations });
-    const scene = createMemoryGraphCanvas(canvas, graph, true, noop);
-    scene.setScene({ nodes: graph.nodes, edges: graph.edges, matches: new Set() }, new Set(), new Map(), new Map());
-    for (let tick = 0; tick < 200 && frames.size; tick++) {
-      const [id, callback] = frames.entries().next().value!;
-      frames.delete(id);
-      callback(tick * 16);
-    }
+    const scene = createMemoryGraphCanvas(canvas, graph, true, vi.fn());
+    const filtered = { nodes: graph.nodes, edges: graph.edges, matches: new Set<string>() };
+    scene.setScene(filtered, new Set(), new Map(), new Map());
+    for (let tick = 0; tick < 200 && frames.size; tick++) paintFrame();
     expect(frames.size).toBe(0);
     expect([canvas.width, canvas.height]).toEqual([1600, 1200]);
     const buffers = new Set(drawImage.mock.calls.map(([image]) => image));
-    expect([...buffers].filter(({ width, height }) => width > 48 || height > 48)).toHaveLength(1);
+    const layers = [...buffers].filter(({ width, height }) => width > 48 || height > 48);
+    expect(layers).toHaveLength(1);
+    expect(layers[0].width).toBeLessThanOrEqual(canvas.width);
+    expect(layers[0].height).toBeLessThanOrEqual(canvas.height);
     expect(buffers.size).toBeLessThanOrEqual(8);
     const renderedGradients = gradient.mock.calls.length;
     scene.pan(10, 10);
     scene.zoom(1.25, { x: 30, y: 12 });
+    scene.setScene(filtered, new Set([profileUri]), new Map(), new Map());
     expect(frames.size).toBe(1);
-    const [id, repaint] = frames.entries().next().value!;
-    frames.delete(id);
-    repaint(4000);
+    setLineDash.mockClear();
+    stroke.mockClear();
+    paintFrame();
     expect(gradient).toHaveBeenCalledTimes(renderedGradients);
+    expect(setLineDash).toHaveBeenCalledWith([5, 4]);
+    expect(stroke).toHaveReturnedWith({ color: "rgba(216, 142, 125, 0.68)", width: 1.1 });
+    expect(stroke).toHaveReturnedWith({ color: "rgba(216, 142, 125, 0.16)", width: 1.1 });
     expect(frames.size).toBe(0);
+    scene.dispose();
+  });
+
+  it("bounds crystal territories to nearby evidence and paints them without cluster mists", () => {
+    const { addColorStop, ellipse } = mockGraphCanvas();
+    const { paintFrame } = driveGraphFrames();
+    const graph: MemoryGraph = {
+      nodes: [
+        { id: "crystal", label: "Crystal", kind: "crystal", degree: 2, cluster: "core" },
+        { id: "near", label: "Nearby evidence", kind: "memory", degree: 1, cluster: "core" },
+        { id: "far", label: "Distant evidence", kind: "memory", degree: 1, cluster: "distant" },
+      ],
+      edges: [
+        { id: "near-edge", source: "near", target: "crystal", kind: "crystal", weight: 1 },
+        { id: "far-edge", source: "crystal", target: "far", kind: "crystal", weight: 1 },
+      ],
+      clusters: [],
+    };
+    const canvas = document.createElement("canvas");
+    const scene = createMemoryGraphCanvas(canvas, graph, false, vi.fn());
+    const kinds = new Set<GraphNodeKind>(["crystal", "memory"]);
+    scene.setScene(filterMemoryGraph(graph, "", kinds), new Set(), new Map(), new Map());
+    paintFrame();
+    expect(addColorStop).toHaveBeenCalledWith(0, "rgba(216, 142, 125, 0.17)");
+    expect(ellipse).toHaveBeenCalledOnce();
+    const [x, y, rx, ry] = ellipse.mock.calls[0];
+    const [crystal, near, far] = computeRadialLayout(graph.nodes, graph.edges, 0, 0);
+    const ellipseDistance = (point: { x: number; y: number }) => Math.hypot((480 + point.x - x) / rx, (280 + point.y - y) / ry);
+    expect(ellipseDistance(crystal)).toBeLessThan(1);
+    expect(ellipseDistance(near)).toBeLessThan(1);
+    expect(ellipseDistance(far)).toBeGreaterThan(1);
+    expect(x).toBeCloseTo(480 + (crystal.x + near.x) / 2);
+    expect(y).toBeCloseTo(280 + (crystal.y + near.y) / 2);
+    expect(Math.max(rx, ry)).toBeLessThanOrEqual(190);
+
+    scene.setScene(filterMemoryGraph(graph, "", new Set(["crystal"])), new Set(), new Map(), new Map());
+    paintFrame();
+    expect(ellipse).toHaveBeenLastCalledWith(480 + crystal.x, 280 + crystal.y, 58, 58, 0, 0, 2 * Math.PI);
     scene.dispose();
   });
 });
@@ -384,6 +449,58 @@ describe("Global Memory", () => {
     expect(invoke).toHaveBeenCalledWith("memory_request", { request: expect.objectContaining({
       path: expect.stringContaining("/fs/ls?uri=" + encodeURIComponent(MEMORY_ROOT + "/notes")),
     }) });
+  });
+
+  it("shows the crystal territory legend and toggles both Canvas highlights without adding buffers", async () => {
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => decodeURIComponent(args.request.path ?? "").endsWith("/graph_relations.json")
+      ? { result: crystalRelations } : original(command, args));
+    const { addColorStop, drawImage, ellipse, setLineDash, stroke } = mockGraphCanvas();
+    const { paintFrame } = driveGraphFrames();
+    const createElement = vi.spyOn(document, "createElement");
+    const canvasAllocations = () => createElement.mock.calls.filter(([tag]) => tag === "canvas").length;
+    await render();
+    await click("memory.graph");
+    const toggle = Array.from(host.querySelectorAll("button")).find((button) => button.textContent === "memory.graphCrystalMask");
+    expect(toggle?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => paintFrame());
+    expect(ellipse).toHaveBeenCalledTimes(2);
+    expect(setLineDash).toHaveBeenCalledWith([5, 4]);
+    expect(stroke).toHaveReturnedWith({ color: "rgba(216, 142, 125, 0.42)", width: 1.1 });
+    expect(addColorStop).toHaveBeenCalledWith(0, "rgba(216, 142, 125, 0.17)");
+    expect(addColorStop).toHaveBeenCalledWith(0.53, "rgba(216, 142, 125, 0.09)");
+    const buffers = new Set(drawImage.mock.calls.map(([image]) => image));
+    const initialAllocations = canvasAllocations();
+    expect(initialAllocations).toBe(buffers.size + 1);
+    expect(buffers.size).toBeLessThanOrEqual(8);
+
+    await click("memory.graphCrystalMask");
+    expect(toggle?.getAttribute("aria-pressed")).toBe("false");
+    ellipse.mockClear();
+    setLineDash.mockClear();
+    addColorStop.mockClear();
+    await act(async () => paintFrame());
+    expect(ellipse).not.toHaveBeenCalled();
+    expect(setLineDash).not.toHaveBeenCalled();
+    expect(addColorStop).not.toHaveBeenCalledWith(0, "rgba(216, 142, 125, 0.17)");
+    expect(canvasAllocations()).toBe(initialAllocations);
+
+    await click("memory.graphCrystalMask");
+    expect(toggle?.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => paintFrame());
+    expect(ellipse).toHaveBeenCalledTimes(2);
+    expect(setLineDash).toHaveBeenCalledWith([5, 4]);
+    expect(addColorStop).toHaveBeenCalledWith(0, "rgba(216, 142, 125, 0.17)");
+    expect(canvasAllocations()).toBe(initialAllocations);
+    expect(new Set(drawImage.mock.calls.map(([image]) => image))).toEqual(buffers);
+
+    const legend = host.querySelector<HTMLDetailsElement>("details")!;
+    await act(async () => {
+      legend.open = true;
+      legend.dispatchEvent(new Event("toggle"));
+    });
+    expect(legend.textContent).toContain("memory.graphCrystalTerritory");
+    expect(legend.querySelector(".border-dashed")).not.toBeNull();
   });
 
   it("keeps the 20 most recently inspected documents in the graph cache", async () => {

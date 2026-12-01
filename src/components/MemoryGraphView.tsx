@@ -9,7 +9,8 @@ import {
   type GraphNodeKind, type MemoryGraph, type MemoryGraphCluster, type MemoryGraphEdge, type MemoryGraphNode, type PositionedNode,
 } from "../lib/memoryGraph";
 import {
-  createMemoryGraphCanvas, crystalSwatch, graphBackdrop, graphSwatch, MAX_GRAPH_ZOOM, MIN_GRAPH_ZOOM, type GraphPoint,
+  createMemoryGraphCanvas, crystalSwatch, crystalTerritorySwatch, graphBackdrop, graphSwatch, MAX_GRAPH_ZOOM, MIN_GRAPH_ZOOM,
+  type GraphPoint,
 } from "../lib/memoryGraphCanvas";
 import { cn } from "../utils";
 import { SkillMarkdown } from "./SkillMarkdown";
@@ -97,6 +98,7 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
   const [kind, setKind] = useState<NodeFilter>("all");
   const [layout, setLayout] = useState<Layout>("force");
   const [hideFolders, setHideFolders] = useState(() => fullGraph.edges.some(({ kind }) => kind !== "hierarchy"));
+  const [showCrystalMask, setShowCrystalMask] = useState(true);
   const [layoutVersion, setLayoutVersion] = useState(0);
   const [selected, setSelected] = useState("");
   const [hovered, setHovered] = useState("");
@@ -164,8 +166,8 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
   }, [graph, layout, layoutVersion]);
 
   useEffect(() => {
-    scene.current?.setScene(filtered, focus, names, clusterLabels);
-  }, [filtered, focus, names, clusterLabels, layout, layoutVersion]);
+    scene.current?.setScene(filtered, focus, names, clusterLabels, showCrystalMask);
+  }, [filtered, focus, names, clusterLabels, showCrystalMask, layout, layoutVersion]);
 
   function jump(id: string) {
     if (!visibleIds.has(id)) {
@@ -265,6 +267,9 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
               <button type="button" aria-pressed={hideFolders}
                 className={cn(pill, "px-2 py-0.5 text-muted hover:bg-surface-hover", hideFolders && "border-border bg-surface-hover text-primary")}
                 onClick={() => setHideFolders((value) => !value)}>{t("memory.graphHideFolders")}</button>
+              <button type="button" aria-pressed={showCrystalMask}
+                className={cn(pill, "px-2 py-0.5 text-muted hover:bg-surface-hover", showCrystalMask && "border-border bg-surface-hover text-primary")}
+                onClick={() => setShowCrystalMask((value) => !value)}>{t("memory.graphCrystalMask")}</button>
             </div>
           </div>
           <div className={cn(overlay, "pointer-events-auto ml-auto flex flex-wrap items-center gap-0.5 p-1")}>
@@ -324,6 +329,10 @@ function GraphLegend({ clusters }: { clusters: MemoryGraphCluster[] }) {
         <h3 className="font-semibold text-primary">{t("memory.graphNodeTiers")}</h3>
         {([["crystal", "crystal"], ["project", "hub"], ["memory", "leaf"]] as const).map(([kind, label]) =>
           <p key={kind} className="flex items-center gap-2">{dot({ kind })}{t("memory.graphTier." + label)}</p>)}
+        <p className="flex items-center gap-2">
+          <span aria-hidden="true" className="h-3 w-3 shrink-0 rounded-full border border-dashed" style={crystalTerritorySwatch} />
+          {t("memory.graphCrystalTerritory")}
+        </p>
       </section>
       {clusters.length > 0 && <section className="space-y-1">
         <h3 className="font-semibold text-primary">{t("memory.graphClusters")}</h3>
