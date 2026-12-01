@@ -3,6 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { ChevronLeft, ChevronRight, Copy, ExternalLink, Maximize2, Minus, Plus, RefreshCw, Search, Shuffle, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
+import { agentLabel } from "../lib/agentSources";
 import { memoryApi, normalizeMemoryUri } from "../lib/memory";
 import {
   buildMemoryGraph, collapseMemoryGraph, filterMemoryGraph, loadMemoryGraph,
@@ -13,10 +14,12 @@ import {
   type GraphPoint,
 } from "../lib/memoryGraphCanvas";
 import { cn } from "../utils";
+import { SourceAgentBadges, SourceAgentFilter } from "./MemoryAgentSources";
 import { SkillMarkdown } from "./SkillMarkdown";
 
-const nodeKinds = ["crystal", "project", "entity", "memory", "resource", "root", "folder"] as const;
-const ledgerTabs = ["all", "crystal", "project", "entity", "memory", "resource"] as const;
+const ledgerKinds = ["crystal", "project", "agent", "entity", "memory", "resource"] as const;
+const ledgerTabs = ["all", ...ledgerKinds] as const;
+const nodeKinds = [...ledgerKinds, "root", "folder"] as const;
 type NodeFilter = typeof ledgerTabs[number];
 const layouts = ["force", "radial"] as const;
 type Layout = typeof layouts[number];
@@ -37,7 +40,7 @@ const relationLabels = new Map([
 ]);
 
 function dot(node: Pick<MemoryGraphNode, "kind">, palette?: string) {
-  const size = node.kind === "crystal" ? "h-3 w-3" : ["project", "entity", "root"].includes(node.kind) ? "h-2.5 w-2.5" : "h-1.5 w-1.5";
+  const size = node.kind === "crystal" ? "h-3 w-3" : ["project", "agent", "entity", "root"].includes(node.kind) ? "h-2.5 w-2.5" : "h-1.5 w-1.5";
   return <span aria-hidden="true" className={cn(size, "shrink-0 rounded-full")}
     style={{ backgroundColor: node.kind === "crystal" ? crystalSwatch : graphSwatch(palette) }} />;
 }
@@ -96,6 +99,7 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
   const hoverTimer = useRef<number>(undefined);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState<NodeFilter>("all");
+  const [agentFilter, setAgentFilter] = useState("");
   const [layout, setLayout] = useState<Layout>("force");
   const [hideFolders, setHideFolders] = useState(() => fullGraph.edges.some(({ kind }) => kind !== "hierarchy"));
   const [showCrystalMask, setShowCrystalMask] = useState(true);
@@ -108,8 +112,16 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
   const graph = useMemo(() => hideFolders ? collapseMemoryGraph(fullGraph) : fullGraph, [fullGraph, hideFolders]);
   const byId = useMemo(() => new Map(graph.nodes.map((node) => [node.id, node])), [graph]);
   const clusterById = useMemo(() => new Map(graph.clusters.map((cluster) => [cluster.id, cluster])), [graph]);
+  const agentLabels = useMemo(() => new Map(Object.entries(fullGraph.agentLabels ?? {})), [fullGraph]);
+  const agentOptions = useMemo(() => {
+    const options = new Map<string, string>();
+    for (const { sourceAgents } of fullGraph.nodes) {
+      for (const slug of sourceAgents ?? []) options.set(slug, agentLabel(slug, agentLabels));
+    }
+    return options;
+  }, [fullGraph, agentLabels]);
   const kinds = useMemo(() => new Set<GraphNodeKind>(kind === "all" ? nodeKinds : [kind]), [kind]);
-  const filtered = useMemo(() => filterMemoryGraph(graph, query, kinds), [graph, query, kinds]);
+  const filtered = useMemo(() => filterMemoryGraph(graph, query, kinds, agentFilter), [graph, query, kinds, agentFilter]);
   const visibleIds = useMemo(() => new Set(filtered.nodes.map(({ id }) => id)), [filtered]);
   const activeClusters = useMemo(() => {
     const ids = new Set(filtered.nodes.map(({ cluster }) => cluster));
@@ -271,6 +283,7 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
                 className={cn(pill, "px-2 py-0.5 text-muted hover:bg-surface-hover", showCrystalMask && "border-border bg-surface-hover text-primary")}
                 onClick={() => setShowCrystalMask((value) => !value)}>{t("memory.graphCrystalMask")}</button>
             </div>
+            <SourceAgentFilter options={agentOptions} value={agentFilter} onChange={setAgentFilter} />
           </div>
           <div className={cn(overlay, "pointer-events-auto ml-auto flex flex-wrap items-center gap-0.5 p-1")}>
             <IconButton icon={Minus} label={t("memory.graphZoomOut")} onClick={() => scene.current?.zoom(0.8)}
@@ -295,7 +308,10 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
         {popover && <div className={cn(overlay, "absolute bottom-3 right-3 max-h-52 w-60 max-w-[calc(100%-7rem)] space-y-1.5 overflow-auto p-3")}
           onPointerEnter={keepHover} onPointerLeave={clearHoverSoon}>
           <p className="truncate text-[14px] font-semibold text-primary" title={names.get(popover.id)}>{names.get(popover.id)}</p>
-          <NodeBadge node={popover} cluster={popoverCluster} />
+          <div className="flex flex-wrap gap-1.5">
+            <NodeBadge node={popover} cluster={popoverCluster} />
+            <SourceAgentBadges agents={popover.sourceAgents} labels={agentLabels} showLabel />
+          </div>
           {popoverCluster && <p className="truncate text-[11px] font-medium text-muted">{popoverCluster.label}</p>}
           {summary && <p className="line-clamp-2 break-words text-[12px] leading-5 text-muted">{summary}</p>}
           <div className="flex flex-wrap gap-1.5">
@@ -308,10 +324,10 @@ function GraphWorkspace({ fullGraph, limited, failures = 0, documents, onRefresh
         </div>}
       </div>
       <aside aria-label={t("memory.graphLedger")} className="flex max-h-[420px] w-full min-w-0 shrink-0 flex-col overflow-hidden border-t border-border-subtle bg-surface lg:h-auto lg:max-h-none lg:min-h-0 lg:w-80 lg:contain-size lg:border-l lg:border-t-0 xl:w-[360px] 2xl:w-[400px]">
-        <RankedLedger nodes={ranked} visibleIds={visibleIds} names={names} clusters={clusterById}
+        <RankedLedger nodes={ranked} visibleIds={visibleIds} names={names} clusters={clusterById} agentLabels={agentLabels}
           selected={selectedNode?.id} onJump={jump} edgeCount={filtered.edges.length} clusterCount={activeClusters.length} />
         {selectedNode && <GraphInspector key={selectedNode.id} node={selectedNode} nodes={byId} edges={attached} documents={documents}
-          cluster={clusterById.get(selectedNode.cluster ?? "")} onJump={jump}
+          cluster={clusterById.get(selectedNode.cluster ?? "")} agentLabels={agentLabels} onJump={jump}
           onClose={() => { keepHover(); setHovered(""); setSelected(""); }} onOpenInExplorer={onOpenInExplorer} />}
       </aside>
     </div>
@@ -351,8 +367,9 @@ function GraphLegend({ clusters }: { clusters: MemoryGraphCluster[] }) {
   </details>;
 }
 
-function RankedLedger({ nodes, visibleIds, names, clusters, selected, onJump, edgeCount, clusterCount }: {
+function RankedLedger({ nodes, visibleIds, names, clusters, agentLabels, selected, onJump, edgeCount, clusterCount }: {
   nodes: MemoryGraphNode[]; visibleIds: ReadonlySet<string>; names: ReadonlyMap<string, string>;
+  agentLabels: ReadonlyMap<string, string>;
   clusters: ReadonlyMap<string, MemoryGraphCluster>; selected?: string; onJump: (id: string) => void;
   edgeCount: number; clusterCount: number;
 }) {
@@ -361,7 +378,7 @@ function RankedLedger({ nodes, visibleIds, names, clusters, selected, onJump, ed
   const [page, setPage] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
   const groups = useMemo(() => {
-    const grouped: Record<NodeFilter, MemoryGraphNode[]> = { all: [], crystal: [], project: [], entity: [], memory: [], resource: [] };
+    const grouped: Record<NodeFilter, MemoryGraphNode[]> = { all: [], crystal: [], project: [], agent: [], entity: [], memory: [], resource: [] };
     for (const node of nodes) {
       if (!visibleIds.has(node.id)) continue;
       grouped.all.push(node);
@@ -391,18 +408,24 @@ function RankedLedger({ nodes, visibleIds, names, clusters, selected, onJump, ed
     </header>
     {!entries.length && <p className="p-3 text-[12px] text-muted">{t("memory.graphNoMatches")}</p>}
     <ul ref={listRef} className={cn("min-h-0 space-y-0.5 overflow-auto px-2 py-1.5", selected ? "max-h-32" : "flex-1")}>
-      {entries.slice(index * LEDGER_PAGE_SIZE, (index + 1) * LEDGER_PAGE_SIZE).map((node) => <li key={node.id}>
-        <button type="button" aria-label={names.get(node.id)} aria-pressed={selected === node.id} onClick={() => onJump(node.id)}
-          className={cn("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-hover",
-            selected === node.id && "bg-surface-hover")}>
-          {dot(node, clusters.get(node.cluster ?? "")?.palette)}
-          <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-primary">{names.get(node.id)}</span>
-          <span className="shrink-0 text-[11px] tabular-nums text-muted" title={node.kind === "crystal"
-            ? t("memory.graphEvidence", { count: node.evidenceCount ?? 0 }) : t("memory.graphDegree", { count: node.degree })}>
-            {node.kind === "crystal" ? t("memory.graphLevel", { level: node.level ?? 1 }) + " · " + (node.evidenceCount ?? 0) : node.degree}
-          </span>
-        </button>
-      </li>)}
+      {entries.slice(index * LEDGER_PAGE_SIZE, (index + 1) * LEDGER_PAGE_SIZE).map((node) => {
+        const sources = node.sourceAgents?.map((slug) => agentLabel(slug, agentLabels)).join(", ");
+        const sourceDescription = sources ? t("memory.sourceAgent") + ": " + sources : undefined;
+        return <li key={node.id}>
+          <button type="button" aria-label={names.get(node.id)} aria-description={sourceDescription} aria-pressed={selected === node.id} onClick={() => onJump(node.id)}
+            className={cn("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-hover",
+              selected === node.id && "bg-surface-hover")}>
+            {dot(node, clusters.get(node.cluster ?? "")?.palette)}
+            <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-primary">{names.get(node.id)}</span>
+            {sources && <span title={sourceDescription}
+              className="max-w-[35%] truncate rounded-full bg-surface-hover px-1.5 py-0.5 text-[11px] text-muted">{sources}</span>}
+            <span className="shrink-0 text-[11px] tabular-nums text-muted" title={node.kind === "crystal"
+              ? t("memory.graphEvidence", { count: node.evidenceCount ?? 0 }) : t("memory.graphDegree", { count: node.degree })}>
+              {node.kind === "crystal" ? t("memory.graphLevel", { level: node.level ?? 1 }) + " · " + (node.evidenceCount ?? 0) : node.degree}
+            </span>
+          </button>
+        </li>;
+      })}
     </ul>
     {pages > 1 && <div className="flex shrink-0 items-center justify-end gap-1 border-t border-border-subtle px-2 py-1 text-[11px] tabular-nums text-muted">
       <IconButton icon={ChevronLeft} label={t("memory.graphPreviousPage")} onClick={() => setPage(index - 1)} disabled={index === 0} />
@@ -420,8 +443,9 @@ function IconButton({ icon: Icon, label, onClick, disabled }: {
 }
 
 
-function GraphInspector({ node, nodes, cluster, edges, documents, onJump, onClose, onOpenInExplorer }: {
+function GraphInspector({ node, nodes, cluster, agentLabels, edges, documents, onJump, onClose, onOpenInExplorer }: {
   node: MemoryGraphNode; nodes: Map<string, MemoryGraphNode>; cluster?: MemoryGraphCluster; edges: MemoryGraphEdge[]; documents: Map<string, string>;
+  agentLabels: ReadonlyMap<string, string>;
   onJump: (id: string) => void; onClose: () => void; onOpenInExplorer?: (uri: string, isDir: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -485,6 +509,7 @@ function GraphInspector({ node, nodes, cluster, edges, documents, onJump, onClos
       <div className="flex flex-wrap gap-1.5">
         <NodeBadge node={node} cluster={cluster} />
         {cluster && <span className={cn(pill, "text-muted")}>{cluster.label}</span>}
+        <SourceAgentBadges agents={node.sourceAgents} labels={agentLabels} showLabel />
       </div>
     </header>
     {uri && <div className="space-y-2 rounded-lg border border-border-subtle bg-background p-2">

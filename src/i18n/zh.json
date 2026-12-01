@@ -37,10 +37,15 @@
     "graphPreviousPage": "上一页节点",
     "graphNextPage": "下一页节点",
     "graphPage": "{{page}} / {{pages}}",
+    "sourceAgent": "来源",
+    "sourceAgentFilter": "来源 Agent",
+    "allAgentSources": "全部来源",
+    "sourceUnknown": "未标注来源",
     "graphFilter": {
       "all": "全部",
       "crystal": "知识结晶",
       "project": "项目",
+      "agent": "来源 Agent",
       "entity": "实体",
       "memory": "偏好 / 记忆",
       "resource": "会话 / 资料"
@@ -49,13 +54,14 @@
       "all": "全部",
       "crystal": "结晶",
       "project": "项目",
+      "agent": "Agent",
       "entity": "实体",
       "memory": "记忆",
       "resource": "资料"
     },
     "graphTier": {
       "crystal": "知识结晶",
-      "hub": "项目 / 实体",
+      "hub": "项目 / Agent / 实体",
       "leaf": "记忆叶节点"
     },
     "graphZoomOut": "缩小",
@@ -101,6 +107,7 @@
       "resource": "资料",
       "entity": "实体",
       "project": "项目",
+      "agent": "Agent",
       "entities": "实体 / 项目",
       "skill": "技能",
       "folder": "目录"

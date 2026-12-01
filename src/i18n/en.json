@@ -37,10 +37,15 @@
     "graphPreviousPage": "Previous nodes",
     "graphNextPage": "Next nodes",
     "graphPage": "{{page}} / {{pages}}",
+    "sourceAgent": "Source",
+    "sourceAgentFilter": "Source Agent",
+    "allAgentSources": "All Agents",
+    "sourceUnknown": "Unattributed",
     "graphFilter": {
       "all": "All",
       "crystal": "Crystals",
       "project": "Projects",
+      "agent": "Agents",
       "entity": "Entities",
       "memory": "Preferences / Memories",
       "resource": "Sessions / Resources"
@@ -49,13 +54,14 @@
       "all": "All",
       "crystal": "Crystals",
       "project": "Projects",
+      "agent": "Agents",
       "entity": "Entities",
       "memory": "Memories",
       "resource": "Resources"
     },
     "graphTier": {
       "crystal": "Knowledge Crystal",
-      "hub": "Project / Entity",
+      "hub": "Project / Agent / Entity",
       "leaf": "Memory leaf"
     },
     "graphZoomOut": "Zoom out",
@@ -101,6 +107,7 @@
       "resource": "Resource",
       "entity": "Entity",
       "project": "Project",
+      "agent": "Agent",
       "entities": "Entities and projects",
       "skill": "Skill",
       "folder": "Folder"

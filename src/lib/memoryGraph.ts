@@ -1,6 +1,10 @@
 import { MEMORY_ROOT, memoryApi, normalizeMemoryUri as canonical, type MemoryDirectoryEntry } from "./memory";
+import {
+  AGENT_SOURCES_URI, agentLabel, agentsForUri, knownAgentLabels, loadAgentSources,
+  normalizeAgentSlug, parseAgentSlugs, parseAgentSources, type AgentSources,
+} from "./agentSources";
 
-export type GraphNodeKind = "root" | "crystal" | "project" | "entity" | "memory" | "resource" | "folder";
+export type GraphNodeKind = "root" | "crystal" | "project" | "agent" | "entity" | "memory" | "resource" | "folder";
 export type GraphEdgeKind = "hierarchy" | "crystal" | "project" | "topic" | "relation";
 
 export const MORANDI_SILK_PALETTE = {
@@ -30,6 +34,7 @@ export interface MemoryGraphNode {
   cluster?: string;
   level?: number;
   evidenceCount?: number;
+  sourceAgents?: string[];
 }
 
 export interface MemoryGraphEdge {
@@ -54,6 +59,7 @@ export interface MemoryGraph {
   nodes: MemoryGraphNode[];
   edges: MemoryGraphEdge[];
   clusters: MemoryGraphCluster[];
+  agentLabels?: Record<string, string>;
 }
 
 export interface PositionedNode extends MemoryGraphNode {
@@ -76,6 +82,10 @@ const isVikingUri = (uri: string) => /^viking:\/\/[^\s?#\\]+$/u.test(uri);
 const parentUri = (uri: string) => uri.slice(0, uri.lastIndexOf("/"));
 const abstractFile = (uri: string) => uri.endsWith("/.abstract.md");
 const titleCase = (label: string) => label.trim().normalize("NFKC").toLowerCase();
+
+function graphAgentSlug({ id, kind }: Pick<MemoryGraphNode, "id" | "kind">) {
+  return kind === "agent" || id.startsWith("agent:") ? normalizeAgentSlug(id.replace(/^agent:/, "")) : undefined;
+}
 
 function basename(uri: string) {
   const name = uri.slice(uri.lastIndexOf("/") + 1);
@@ -118,21 +128,28 @@ function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-function withDegrees(nodes: MemoryGraphNode[], edges: MemoryGraphEdge[], clusters: MemoryGraphCluster[]): MemoryGraph {
+function withDegrees(graph: MemoryGraph): MemoryGraph {
   const degree = new Map<string, number>();
-  for (const { source, target } of edges) {
+  for (const { source, target } of graph.edges) {
     degree.set(source, (degree.get(source) ?? 0) + 1);
     degree.set(target, (degree.get(target) ?? 0) + 1);
   }
-  return { nodes: nodes.map((node) => {
-    const next = degree.get(node.id) ?? 0;
-    return next === node.degree ? node : { ...node, degree: next };
-  }), edges, clusters };
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) => {
+      const next = degree.get(node.id) ?? 0;
+      return next === node.degree ? node : { ...node, degree: next };
+    }),
+  };
 }
 
-export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideFolders = false }: {
+export function buildMemoryGraph({
+  trees, relationsJson, agentSourcesJson, agentSources = parseAgentSources(agentSourcesJson), markdownContents, hideFolders = false,
+}: {
   trees: Readonly<Record<string, readonly (MemoryDirectoryEntry & { cluster?: string })[] | undefined>>;
   relationsJson?: unknown;
+  agentSourcesJson?: unknown;
+  agentSources?: AgentSources;
   markdownContents?: Readonly<Record<string, string>>;
   hideFolders?: boolean;
 }): MemoryGraph {
@@ -141,6 +158,7 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
   const aliases = new Map<string, string>();
   const projectAffinity = new Map<string, string>();
   const summaries = new Map<string, string[]>();
+  const agentLabels = new Map(knownAgentLabels);
   const addNode = (node: Omit<MemoryGraphNode, "degree">) => {
     if (!nodes.has(node.id)) nodes.set(node.id, { ...node, degree: 0 });
   };
@@ -155,7 +173,8 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
     const entries = (trees[root.uri] ?? []).filter((entry) => entry && typeof entry.uri === "string");
     const children = entries.filter(({ uri }) => {
       const id = canonical(uri);
-      return id.startsWith(root.uri + "/") && id !== relationsUri && !abstractFile(id) && !id.endsWith("/.overview.md");
+      return id.startsWith(root.uri + "/") && id !== relationsUri && id !== AGENT_SOURCES_URI &&
+        !abstractFile(id) && !id.endsWith("/.overview.md");
     });
     if (!children.length) continue;
     const rootEntry = entries.find(({ uri }) => canonical(uri) === root.uri);
@@ -196,35 +215,42 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
     if (!id) continue;
     const uri = canonical(text(entity.uri) || (isVikingUri(id) ? id : ""));
     if ((entity.kind === "memory" || entity.kind === "resource") && !nodes.has(uri)) continue;
-    const target = entity.kind !== "project" && uri && nodes.has(uri) ? uri : id;
+    const entityKind = entity.kind === "agent" || entity.kind === "project" || entity.kind === "crystal" ? entity.kind : "entity";
+    const target = entityKind !== "project" && entityKind !== "agent" && uri && nodes.has(uri) ? uri : id;
     aliases.set(id, target);
     const project = text(entity.project_id) || text(entity.project);
     if (project) projectAffinity.set(target, project);
     const cluster = text(entity.cluster) || undefined;
     const level = nonnegativeInteger(entity.level);
     const evidenceCount = nonnegativeInteger(entity.evidence_count ?? entity.evidenceCount);
-    const isCrystal = entity.kind === "crystal";
+    const slug = graphAgentSlug({ id: target, kind: entityKind });
+    const label = text(entity.label) || text(entity.name);
+    if (slug && label) agentLabels.set(slug, label);
+    const sourceAgents = [...new Set([...parseAgentSlugs(entity.source_agents), ...parseAgentSlugs(entity.sourceAgents)])];
     const existing = nodes.get(target);
     if (existing) {
-      if (isCrystal) existing.kind = "crystal";
-      if (isCrystal || existing.kind === "project") existing.label = text(entity.label) || text(entity.name) || existing.label;
+      if (entityKind === "crystal" || entityKind === "agent") existing.kind = entityKind;
+      if (label && (existing.kind === "crystal" || existing.kind === "project" || existing.kind === "agent")) existing.label = label;
       existing.uri ||= isVikingUri(uri) ? uri : undefined;
       existing.abstract ||= text(entity.abstract) || undefined;
       existing.summary = text(entity.summary) || existing.summary;
       existing.cluster = cluster ?? existing.cluster;
       existing.level = level ?? existing.level;
       existing.evidenceCount = evidenceCount ?? existing.evidenceCount;
+      if (sourceAgents.length) existing.sourceAgents = [...new Set([...(existing.sourceAgents ?? []), ...sourceAgents])];
       continue;
     }
     addNode({
-      id: target, label: text(entity.label) || text(entity.name) || basename(target.replace(/^project:/, "")),
-      kind: isCrystal ? "crystal" : entity.kind === "project" ? "project" : "entity",
+      id: target, label: label || (slug ? agentLabel(slug, agentSources.labels) : basename(target.replace(/^project:/, ""))),
+      kind: entityKind,
       uri: isVikingUri(uri) ? uri : undefined,
       abstract: text(entity.abstract) || undefined,
       summary: text(entity.summary) || undefined,
       cluster, level, evidenceCount,
+      ...(sourceAgents.length ? { sourceAgents } : {}),
     });
   }
+  for (const [slug, label] of agentSources.labels) agentLabels.set(slug, label);
 
   const titles = new Map<string, string | null>();
   function indexTitle(title: string, id: string) {
@@ -241,13 +267,29 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
     const key = canonical(value);
     return aliases.get(key) ?? (nodes.has(key) ? key : titles.get(titleCase(value)));
   }
+  function addRecordingAgent(reference: string) {
+    const id = canonical(reference);
+    const slug = graphAgentSlug({ id, kind: "entity" });
+    if (!slug) return;
+    const label = agentLabel(slug, agentLabels);
+    addNode({ id, label, kind: "agent" });
+    indexTitle(label, id);
+    return id;
+  }
   for (const item of list(relations.relations)) {
     const relation = object(item);
-    const source = resolve(text(relation.source));
-    const target = resolve(text(relation.target));
-    if (!source || !target) continue;
+    const sourceRef = text(relation.source);
+    const targetRef = text(relation.target);
+    let source = resolve(sourceRef);
+    let target = resolve(targetRef);
     const label = text(relation.relation) || text(relation.label) || undefined;
-    const kind = relation.kind === "crystal" || label === "crystallizes" ? "crystal" :
+    if (label === "recorded_by") {
+      // Some relation indexes reference an agent ID without declaring its entity.
+      if (!source && target) source = addRecordingAgent(sourceRef);
+      if (!target && source) target = addRecordingAgent(targetRef);
+    }
+    if (!source || !target) continue;
+    const kind = label === "recorded_by" ? "relation" : relation.kind === "crystal" || label === "crystallizes" ? "crystal" :
       relation.kind === "project" || label === "contains_session" || nodes.get(source)?.kind === "project" ||
       nodes.get(target)?.kind === "project" ? "project" : relation.kind === "topic" || label === "shares_topic" ? "topic" : "relation";
     const weight = typeof relation.weight === "number" && Number.isFinite(relation.weight) && relation.weight > 0
@@ -344,7 +386,27 @@ export function buildMemoryGraph({ trees, relationsJson, markdownContents, hideF
     if (!declaredCounts.has(cluster.id)) cluster.count++;
     if (node.kind === "crystal") cluster.crystalIds.push(node.id);
   }
-  const graph = withDegrees([...nodes.values()], [...edges.values()], [...clusters.values()]);
+  for (const node of nodes.values()) {
+    const agents = agentsForUri(agentSources, node.uri ?? node.id, node.isDir);
+    if (agents.length) node.sourceAgents = [...new Set([...(node.sourceAgents ?? []), ...agents])];
+  }
+  for (const { source, target, label } of edges.values()) {
+    if (label !== "recorded_by") continue;
+    const from = nodes.get(source)!;
+    const to = nodes.get(target)!;
+    const fromAgent = graphAgentSlug(from);
+    const toAgent = graphAgentSlug(to);
+    const agent = fromAgent ?? toAgent;
+    if (!agent || (fromAgent && toAgent)) continue;
+    const recorded = fromAgent ? to : from;
+    if (!recorded.sourceAgents?.includes(agent)) (recorded.sourceAgents ??= []).push(agent);
+  }
+  const graph = withDegrees({
+    nodes: [...nodes.values()],
+    edges: [...edges.values()],
+    clusters: [...clusters.values()],
+    agentLabels: Object.fromEntries(agentLabels),
+  });
   return hideFolders ? collapseMemoryGraph(graph) : graph;
 }
 
@@ -368,7 +430,11 @@ export function collapseMemoryGraph(graph: MemoryGraph): MemoryGraph {
     if (ancestor) edges.push({ id: JSON.stringify([ancestor, id, "hierarchy", undefined]), source: ancestor, target: id, kind: "hierarchy", weight: 1 });
   }
   const retained = new Set(edges.flatMap(({ source, target }) => [source, target]));
-  return withDegrees(graph.nodes.filter(({ id, kind }) => visible(id) && (kind !== "root" || retained.has(id))), edges, graph.clusters);
+  return withDegrees({
+    ...graph,
+    nodes: graph.nodes.filter(({ id, kind }) => visible(id) && (kind !== "root" || retained.has(id))),
+    edges,
+  });
 }
 
 export function graphNeighbors(edges: MemoryGraphEdge[], ids: ReadonlySet<string>) {
@@ -380,11 +446,17 @@ export function graphNeighbors(edges: MemoryGraphEdge[], ids: ReadonlySet<string
   return neighbors;
 }
 
-export function filterMemoryGraph(graph: MemoryGraph, query: string, kinds: ReadonlySet<GraphNodeKind>) {
+export function filterMemoryGraph(graph: MemoryGraph, query: string, kinds: ReadonlySet<GraphNodeKind>, agentFilter?: string) {
   const term = titleCase(query);
-  const eligible = new Set(graph.nodes.filter(({ kind }) => kinds.has(kind)).map(({ id }) => id));
+  const sourceTerm = normalizeAgentSlug(term);
+  const agent = normalizeAgentSlug(agentFilter);
+  const labels = graph.agentLabels;
+  const label = (slug: string) => labels && Object.hasOwn(labels, slug) ? labels[slug] : agentLabel(slug);
+  const eligible = new Set(graph.nodes.filter((node) => kinds.has(node.kind) &&
+    (!agent || node.sourceAgents?.includes(agent) || graphAgentSlug(node) === agent)).map(({ id }) => id));
   const matches = new Set(graph.nodes.filter((node) => eligible.has(node.id) && term &&
-    [node.label, node.uri, node.abstract, node.summary].some((value) => value && titleCase(value).includes(term)))
+    ([node.label, node.uri, node.abstract, node.summary].some((value) => value && titleCase(value).includes(term)) ||
+      node.sourceAgents?.some((slug) => slug === sourceTerm || slug.includes(term) || titleCase(label(slug)).includes(term))))
     .map(({ id }) => id));
   const nearby = term ? new Set([...matches, ...graphNeighbors(graph.edges, matches)]) : eligible;
   const visible = new Set([...nearby].filter((id) => eligible.has(id)));
@@ -423,7 +495,11 @@ export async function loadMemoryGraph() {
   const relationRead = memoryApi<unknown>("/content/read?uri=" + encodeURIComponent(relationsUri))
     .then(({ result }) => result)
     .catch(() => undefined);
-  const results = await Promise.allSettled(roots.map(({ uri }) => loadTree(uri)));
+  const [results, relationsJson, agentSources] = await Promise.all([
+    Promise.allSettled(roots.map(({ uri }) => loadTree(uri))),
+    relationRead,
+    loadAgentSources(),
+  ]);
   const failedRoots = results.filter((result) => result.status === "rejected" && !/\bHTTP 404\b/.test(String(result.reason)));
   if (failedRoots.length === roots.length) throw new Error("Could not load OpenViking trees");
   const trees = Object.fromEntries(results.map((result, index) => [
@@ -431,7 +507,7 @@ export async function loadMemoryGraph() {
   ]));
   const loaded = results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
   return {
-    trees, relationsJson: await relationRead, markdownContents: {},
+    trees, relationsJson, agentSources, markdownContents: {},
     limited: loaded.some(({ limited }) => limited),
     failures: failedRoots.length + loaded.filter(({ failed }) => failed).length,
   };
@@ -440,13 +516,13 @@ export async function loadMemoryGraph() {
 export function graphNodeRadius(node: MemoryGraphNode) {
   if (node.kind === "crystal") return 11 + Math.min(7, (node.level ?? 1) * 1.5 + Math.sqrt(node.evidenceCount ?? 4) * 0.65);
   const degree = Math.sqrt(node.degree);
-  if (node.kind === "root" || node.kind === "project") return 7 + Math.min(4, degree * 0.9);
+  if (node.kind === "root" || node.kind === "project" || node.kind === "agent") return 7 + Math.min(4, degree * 0.9);
   if (node.kind === "entity") return 4.5 + Math.min(4.5, degree * 0.8);
   return 2.6 + Math.min(2.6, degree * 0.45);
 }
 
 const turn = Math.PI * 2;
-const hubRank = ({ kind }: MemoryGraphNode) => kind === "crystal" ? 3 : kind === "project" ? 2 : kind === "entity" ? 1 : 0;
+const hubRank = ({ kind }: MemoryGraphNode) => kind === "crystal" ? 3 : kind === "project" || kind === "agent" ? 2 : kind === "entity" ? 1 : 0;
 const order = (a: MemoryGraphNode, b: MemoryGraphNode) =>
   hubRank(b) - hubRank(a) || (b.level ?? 0) - (a.level ?? 0) || b.degree - a.degree ||
   (a.id < b.id ? -1 : Number(a.id !== b.id));

@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Layout } from "../components/Layout";
 import { MCP_CHANGED_EVENT } from "../hooks/useMcp";
+import { AGENT_SOURCES_URI } from "../lib/agentSources";
 import type { McpSnapshot } from "../lib/mcp";
 import { MEMORY_ROOT, normalizeMemoryUri, type MemorySnapshot } from "../lib/memory";
 import {
@@ -53,6 +54,12 @@ const clients: McpSnapshot = {
 };
 const profileUri = MEMORY_ROOT + "/notes/profile.md";
 const projectResource = "viking://resources/history/codex/skills-manager/session-1/transcript.md";
+const sidecarRead = "/api/v1/content/read?uri=" + encodeURIComponent(AGENT_SOURCES_URI);
+const provenance = {
+  version: 1,
+  agents: { codex: "Codex CLI" },
+  items: { "viking://user/default/memories/notes/profile.md": ["codex"] },
+};
 const trees = {
   [MEMORY_ROOT]: [
     { uri: "viking://user/local/memories/notes", name: "notes", isDir: true },
@@ -129,6 +136,7 @@ beforeEach(() => {
         return { result: trees[uri as keyof typeof trees] ?? [], has_more: false };
       }
       if (request.path.startsWith("/api/v1/fs/ls")) return { result: [{ uri: `${MEMORY_ROOT}/profile.md`, name: "profile.md", isDir: false }] };
+      if (request.path === sidecarRead) throw new Error("OpenViking API request failed (HTTP 404)");
       if (decodeURIComponent(request.path).endsWith("/graph_relations.json")) return { result: JSON.stringify(relations) };
       if (request.path.startsWith("/api/v1/content/read")) return { result: "## Sample note" };
     }
@@ -148,6 +156,19 @@ async function click(label: string) {
   const button = Array.from(host.querySelectorAll("button")).find((item) => item.textContent === label);
   expect(button).toBeDefined();
   await act(async () => button!.click());
+}
+
+function sourceSelect() {
+  return [...host.querySelectorAll("label")]
+    .find((label) => label.firstElementChild?.textContent === "memory.sourceAgentFilter")?.querySelector("select");
+}
+
+async function filterByAgent(slug: string) {
+  const select = sourceSelect()!;
+  await act(async () => {
+    select.value = slug;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
 }
 
 function mockGraphCanvas() {
@@ -215,6 +236,43 @@ describe("memory graph builder and layouts", () => {
     expect([...filtered.matches]).toEqual([profileUri]);
     expect(filtered.nodes.map(({ id }) => id)).toContain("entity:openviking");
     expect(filtered.nodes.map(({ id }) => id)).not.toContain(projectResource);
+  });
+
+  it("merges agent metadata, URI attribution and recorded_by edges in either direction", () => {
+    const graph = buildMemoryGraph({
+      trees,
+      hideFolders: true,
+      agentSourcesJson: {
+        ...provenance,
+        items: { ...provenance.items, [profileUri + "/"]: ["cursor", "claude-code", 1], [projectResource]: ["openclaw"] },
+      },
+      relationsJson: {
+        entities: [
+          { id: "agent:codex", kind: "agent", label: "Codex" },
+          { id: "workbuddy", kind: "agent", label: "WorkBuddy Hub" },
+          { ...crystalRelations.entities[0], source_agents: ["codex", "claude"], sourceAgents: ["gemini"] },
+        ],
+        relations: [
+          { source: "agent:codex", target: "crystal:profile", relation: "recorded_by" },
+          { source: profileUri, target: "workbuddy", relation: "recorded_by" },
+          { source: "agent:windsurf", target: projectResource, relation: "recorded_by" },
+        ],
+      },
+    });
+    expect(graph.nodes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "agent:codex", kind: "agent" }),
+      expect.objectContaining({ id: "agent:windsurf", kind: "agent" }),
+      expect.objectContaining({ id: profileUri, kind: "crystal", sourceAgents: ["codex", "claude", "gemini", "cursor", "workbuddy"] }),
+      expect.objectContaining({ id: projectResource, sourceAgents: ["openclaw", "codex", "windsurf"] }),
+    ]));
+    expect(graph.agentLabels).toMatchObject({ codex: "Codex CLI", claude: "Claude Code", workbuddy: "WorkBuddy Hub" });
+    const kinds = new Set<GraphNodeKind>(["crystal", "agent", "resource"]);
+    expect([...filterMemoryGraph(graph, "WorkBuddy Hub", kinds).matches]).toContain(profileUri);
+    expect([...filterMemoryGraph(graph, "claude-code", kinds).matches]).toContain(profileUri);
+    expect(filterMemoryGraph(graph, "", kinds, "claude-code").nodes.map(({ id }) => id)).toEqual([profileUri]);
+    expect(filterMemoryGraph(graph, "", kinds, "windsurf").edges).toContainEqual(expect.objectContaining({
+      source: "agent:windsurf", target: projectResource, label: "recorded_by",
+    }));
   });
 
   it("seeds repeatable radial positions and moves free nodes while preserving a drag pin", () => {
@@ -289,9 +347,10 @@ describe("memory graph builder and layouts", () => {
     expect(distance(fan[0], fan[1])).toBeGreaterThan(44);
   });
 
-  it("requests only the relation index and paginated trees, advancing by the actual page size", async () => {
+  it("requests both indexes and paginated trees, advancing by the actual page size", async () => {
     invoke.mockImplementation(async (_, { request: { path } }) => {
       const url = new URL(path, "http://localhost");
+      if (path === sidecarRead) throw new Error("OpenViking API request failed (HTTP 404)");
       if (url.pathname.endsWith("/content/read")) return { result: crystalRelations };
       const uri = url.searchParams.get("uri");
       if (uri !== MEMORY_ROOT) return { result: [], has_more: false };
@@ -301,14 +360,16 @@ describe("memory graph builder and layouts", () => {
     });
     const data = await loadMemoryGraph();
     expect(data).toMatchObject({ trees: { [MEMORY_ROOT]: trees[MEMORY_ROOT] }, relationsJson: crystalRelations, markdownContents: {}, limited: false });
+    expect(data.agentSources.items.size).toBe(0);
     const paths = invoke.mock.calls.map(([, { request }]) => request.path as string);
-    expect(paths).toHaveLength(5);
+    expect(paths).toHaveLength(6);
     const memoryPages = paths.filter((path) => path.startsWith("/api/v1/fs/tree?uri=" + encodeURIComponent(MEMORY_ROOT)));
     expect(memoryPages.map((path) => path.split("&").slice(1).join("&"))).toEqual([
       "level_limit=16&limit=400&offset=0", "level_limit=16&limit=400&offset=2",
     ]);
     expect(paths.filter((path) => path.includes("/content/"))).toEqual([
       "/api/v1/content/read?uri=" + encodeURIComponent(MEMORY_ROOT + "/graph_relations.json"),
+      sidecarRead,
     ]);
   });
 
@@ -319,7 +380,7 @@ describe("memory graph builder and layouts", () => {
     const data = await loadMemoryGraph();
     expect(data.trees[MEMORY_ROOT]).toHaveLength(2400);
     expect(data.limited).toBe(true);
-    expect(invoke).toHaveBeenCalledTimes(9);
+    expect(invoke.mock.calls.filter(([, { request }]) => request.path.includes("/fs/tree"))).toHaveLength(8);
   });
 
   it("caps Canvas pixel density, reuses gradients and stops scheduling frames after settling", () => {
@@ -556,6 +617,69 @@ describe("Global Memory", () => {
     }) });
     await click("profile.md");
     expect(Array.from(host.querySelectorAll("h2")).some((heading) => heading.textContent === "Sample note")).toBe(true);
+    expect(sourceSelect()).toBeUndefined();
+    expect(host.querySelector("section header")?.textContent).toContain("memory.sourceUnknown");
+  });
+
+  it("shows and filters Explorer provenance across directory pages and search results", async () => {
+    const claudeUri = "viking://resources/agent-memories/claude-code/project/memory.md";
+    const peerUri = MEMORY_ROOT + "/peer.md";
+    const sharedUri = MEMORY_ROOT + "/shared";
+    const entries = [
+      { uri: profileUri, name: "profile.md", isDir: false },
+      { uri: peerUri, name: "peer.md", isDir: false },
+      { uri: sharedUri, name: "shared", isDir: true },
+    ];
+    const index = {
+      ...provenance,
+      items: {
+        ...provenance.items,
+        [peerUri]: ["claude"],
+        [sharedUri]: ["claude"],
+        [sharedUri + "/codex-note.md"]: ["codex"],
+      },
+    };
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      const path = args.request.path ?? "";
+      if (path === sidecarRead) return { result: JSON.stringify(index) };
+      if (path.includes("/fs/ls")) return path.endsWith("offset=0")
+        ? { result: entries, has_more: true }
+        : { result: [{ uri: MEMORY_ROOT + "/other.md", name: "other.md", isDir: false }], has_more: false };
+      if (path.endsWith("/search/find")) return { result: { memories: [{ uri: profileUri }], resources: [{ uri: claudeUri }], skills: [] } };
+      return original(command, args);
+    });
+    const explorerReads = () => invoke.mock.calls.filter(([, { request }]) => request.path?.includes("/fs/ls")).length;
+    const rows = () => [...host.querySelectorAll("ul > li")].map((row) => row.textContent);
+    await render();
+    await click("memory.explorer");
+    expect(rows()).toEqual(["profile.mdCodex CLI", "peer.mdClaude Code", "sharedClaude Code"]);
+    expect([...sourceSelect()!.options].map(({ text }) => text)).toEqual(["memory.allAgentSources", "Claude Code", "Codex CLI"]);
+    await filterByAgent("codex");
+    expect(rows()).toEqual(["profile.mdCodex CLI", "sharedClaude Code"]);
+    await act(async () => host.querySelector("ul button")!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(host.querySelector("section header")?.textContent).toContain("memory.sourceAgent:Codex CLI");
+    expect(explorerReads()).toBe(1);
+
+    await click("memory.next");
+    expect(rows()).toEqual([]);
+    expect(host.textContent).toContain("memory.empty");
+    expect(sourceSelect()?.value).toBe("codex");
+    expect(explorerReads()).toBe(2);
+    await click("memory.previous");
+    expect(rows()).toEqual(["profile.mdCodex CLI", "sharedClaude Code"]);
+    expect(explorerReads()).toBe(3);
+
+    const query = sourceSelect()!.form!.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(query, "memory");
+      query.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click("memory.find");
+    expect(rows()).toEqual([profileUri + "Codex CLI"]);
+    await filterByAgent("claude");
+    expect(rows()).toEqual([claudeUri + "Claude Code"]);
+    expect(explorerReads()).toBe(3);
   });
 
   it("shows graph nodes, opens the Markdown inspector, follows a neighbor and opens the Explorer", async () => {
@@ -582,6 +706,47 @@ describe("Global Memory", () => {
     expect(invoke).toHaveBeenCalledWith("memory_request", { request: expect.objectContaining({
       path: expect.stringContaining("/fs/ls?uri=" + encodeURIComponent(MEMORY_ROOT + "/notes")),
     }) });
+  });
+
+  it("shows Agent hubs and provenance in the ledger, inspector and popover with bounded Canvas buffers", async () => {
+    const original = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (command, args) => {
+      const path = args.request.path ?? "";
+      if (path === sidecarRead) return { result: provenance };
+      if (decodeURIComponent(path).endsWith("/graph_relations.json")) return { result: {
+        ...crystalRelations,
+        entities: [...crystalRelations.entities, { id: "agent:codex", kind: "agent", label: "Codex" }],
+        relations: [...crystalRelations.relations, { source: "agent:codex", target: profileUri, relation: "recorded_by" }],
+      } };
+      return original(command, args);
+    });
+    const { drawImage } = mockGraphCanvas();
+    const { paintFrame } = driveGraphFrames();
+    vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(960);
+    vi.spyOn(HTMLCanvasElement.prototype, "clientHeight", "get").mockReturnValue(560);
+    await render();
+    await click("memory.graph");
+    await act(async () => paintFrame());
+    const buffers = new Set(drawImage.mock.calls.map(([image]) => image));
+    expect(buffers.size).toBeGreaterThan(0);
+    expect(buffers.size).toBeLessThanOrEqual(8);
+
+    expect(sourceSelect()?.querySelector('option[value="codex"]')?.textContent).toBe("Codex CLI");
+    await click("memory.graphFilter.agent");
+    const ledger = host.querySelector("aside ul")!;
+    expect(ledger.querySelector('button[aria-label="Codex"]')).not.toBeNull();
+    expect(ledger.querySelector('button[aria-label="Profile crystal"]')).toBeNull();
+    await click("memory.graphFilter.all");
+    await filterByAgent("codex");
+    const profile = ledger.querySelector<HTMLButtonElement>('button[aria-label="Profile crystal"]')!;
+    expect(profile.querySelector('[title="memory.sourceAgent: Codex CLI"]')).not.toBeNull();
+    expect(ledger.querySelector('button[aria-label="Workflow crystal"]')).toBeNull();
+    await act(async () => profile.click());
+    expect(host.querySelector('section[aria-label="memory.graphInspector"] header')?.textContent).toContain("memory.sourceAgent:Codex CLI");
+    expect(host.querySelector("canvas")?.parentElement?.textContent).toContain("memory.sourceAgent:Codex CLI");
+    await act(async () => paintFrame());
+    expect(new Set(drawImage.mock.calls.map(([image]) => image))).toEqual(buffers);
+    expect(invoke.mock.calls.filter(([, { request }]) => request.path?.includes("/fs/tree"))).toHaveLength(3);
   });
 
   it("shows the crystal territory legend and toggles both Canvas highlights without adding buffers", async () => {
@@ -683,9 +848,12 @@ describe("Global Memory", () => {
     await render();
     await click("memory.explorer");
     const explorerReads = () => invoke.mock.calls.filter(([, { request }]) => request.path?.includes("/fs/ls")).length;
+    const sidecarReads = () => invoke.mock.calls.filter(([, { request }]) => request.path === sidecarRead).length;
     expect(explorerReads()).toBe(1);
+    expect(sidecarReads()).toBe(1);
     await click("memory.importHistory");
     await click("memory.importHistoryConfirm");
     expect(explorerReads()).toBe(2);
+    expect(sidecarReads()).toBe(2);
   });
 });

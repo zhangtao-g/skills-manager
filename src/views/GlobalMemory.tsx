@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Brain, Download, ExternalLink, FileText, Folder, Play, Plug, RefreshCw, RotateCw, Search, Square } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AgentIcon } from "../components/AgentIcon";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { SourceAgentBadges, SourceAgentFilter } from "../components/MemoryAgentSources";
 import { MemoryGraphView } from "../components/MemoryGraphView";
 import { SkillMarkdown } from "../components/SkillMarkdown";
 import { useMcpMutation, useMcpSnapshot } from "../hooks/useMcp";
+import { AGENT_SOURCES_URI, agentLabel, agentsForUri, loadAgentSources, parseAgentSources } from "../lib/agentSources";
 import { mcpError, mcpRequest, type McpAgent, type McpPreview, type McpRequest } from "../lib/mcp";
 import {
   MEMORY_ROOT, OPENCODE_GO_MODELS, OPENVIKING_MCP_NAME, memoryApi, memoryRequest, normalizeMemoryUri,
@@ -32,10 +34,6 @@ const green = "border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:tex
 const neutral = "border-border bg-surface-hover text-muted";
 const errorText = "break-words text-[13px] text-red-600 dark:text-red-400";
 type ExplorerTarget = { uri: string; isDir: boolean };
-
-const importSourceNames = new Map([
-  ["codex", "Codex"], ["claude", "Claude Code"], ["codebuddy", "CodeBuddy"], ["workbuddy", "WorkBuddy"],
-]);
 
 function agentServer(agent: McpAgent) {
   return agent.servers.find(({ name }) => name === OPENVIKING_MCP_NAME);
@@ -284,7 +282,7 @@ export function GlobalMemory() {
       details={importPreview ? [
         ...Object.entries(importPreview.discovered).map(([source, count]) => t(
           source === "codex" || source === "claude" ? "memory.importHistoryDiscovered" : "memory.importHistoryDiscoveredFiles",
-          { source: importSourceNames.get(source) ?? source, count },
+          { source: agentLabel(source), count },
         )),
         importPreview.planned_resources != null && importPreview.planned_chunks != null
           ? t("memory.importHistoryPlan", { resources: importPreview.planned_resources, chunks: importPreview.planned_chunks }) : "",
@@ -433,6 +431,8 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
   const [revision, setRevision] = useState(0);
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState("");
+  const [agentSources, setAgentSources] = useState(() => parseAgentSources(undefined));
+  const [agentFilter, setAgentFilter] = useState("");
   const [search, setSearch] = useState<{ query: string; scope: string } | null>(null);
   const [list, setList] = useState<{ entries?: MemoryDirectoryEntry[]; hits?: MemorySearchHit[]; more?: boolean; error?: string } | null>(null);
   const [file, setFile] = useState<{ uri: string; level: "read" | "abstract" | "overview" } | null>(
@@ -445,6 +445,12 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
   const [capturing, setCapturing] = useState(false);
   const captureBusy = useRef(false);
   const sessionId = useRef<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void loadAgentSources().then((sources) => { if (active) setAgentSources(sources); });
+    return () => { active = false; };
+  }, [refreshRevision]);
 
   useEffect(() => {
     let active = true;
@@ -542,7 +548,39 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
   }
   const root = ancestors[0] ?? directory;
   const parent = ancestors[ancestors.length - 1];
-  const records = list?.hits ?? list?.entries ?? [];
+  const indexedOptions = useMemo(() => {
+    const options = new Map<string, string>();
+    for (const agents of agentSources.items.values()) {
+      for (const slug of agents) options.set(slug, agentLabel(slug, agentSources.labels));
+    }
+    return options;
+  }, [agentSources]);
+  const matchingDirectories = useMemo(() => {
+    const matches = new Set<string>();
+    if (search || !agentFilter) return matches;
+    const prefix = normalizeMemoryUri(directory) + "/";
+    for (const [uri, agents] of agentSources.items) {
+      if (!uri.startsWith(prefix) || !agents.includes(agentFilter)) continue;
+      const nextSlash = uri.indexOf("/", prefix.length);
+      if (nextSlash !== -1) matches.add(uri.slice(0, nextSlash));
+    }
+    return matches;
+  }, [agentFilter, agentSources, directory, search]);
+  const fileAgents = file ? agentsForUri(agentSources, file.uri) : [];
+  const agentOptions = new Map(indexedOptions);
+  const records = (list?.hits ?? list?.entries ?? []).flatMap((entry) => {
+    const uri = normalizeMemoryUri(entry.uri);
+    if (uri === AGENT_SOURCES_URI) return [];
+    const folder = "isDir" in entry && entry.isDir;
+    const agents = agentsForUri(agentSources, entry.uri, folder);
+    for (const slug of agents) agentOptions.set(slug, agentLabel(slug, agentSources.labels));
+    // Unattributed folders can still contain matching files on a deeper page.
+    const browsableFolder = folder && (!agents.length || matchingDirectories.has(uri));
+    return !agentFilter || agents.includes(agentFilter) || browsableFolder ? [{ entry, folder, agents }] : [];
+  });
+  for (const slug of [...fileAgents, ...agentsForUri(agentSources, directory, true), agentFilter]) {
+    if (slug) agentOptions.set(slug, agentLabel(slug, agentSources.labels));
+  }
 
   return <>
     <form className="app-panel flex shrink-0 flex-wrap items-end gap-2 p-3" onSubmit={find}>
@@ -556,6 +594,7 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
         </select>
       </label>
       <button className={primary} disabled={!query.trim()}><Search className="h-4 w-4" />{t("memory.find")}</button>
+      <SourceAgentFilter options={agentOptions} value={agentFilter} onChange={setAgentFilter} />
     </form>
     <div className="grid min-w-0 gap-4 lg:min-h-min lg:flex-1 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)] lg:grid-rows-[minmax(min-content,1fr)]">
       <section className="app-panel flex min-h-0 min-w-0 flex-col gap-3 p-4">
@@ -573,8 +612,7 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
         {list?.error && <p role="alert" className={errorText}>{list.error}</p>}
         {list && !list.error && !records.length && <p className="text-[13px] text-muted">{t("memory.empty")}</p>}
         <ul className="min-h-0 max-h-[min(560px,calc(62vh/var(--app-scale)))] flex-1 space-y-1 overflow-y-auto lg:max-h-none lg:basis-0">
-          {records.map((entry, index) => {
-            const folder = "isDir" in entry && entry.isDir;
+          {records.map(({ entry, folder, agents }, index) => {
             const Icon = folder ? Folder : FileText;
             const level = "level" in entry && entry.level === 0 ? "abstract" : "level" in entry && entry.level === 1 ? "overview" : "read";
             return <li key={`${entry.uri}-${index}`}>
@@ -584,6 +622,7 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
                 <Icon className="mt-0.5 h-4 w-4 shrink-0 text-muted" />
                 <span className="min-w-0 flex-1">
                   <span className="block break-all text-[13px] font-medium">{"name" in entry ? entry.name : entry.uri}</span>
+                  {agents.length > 0 && <span className="mt-1 block"><SourceAgentBadges agents={agents} labels={agentSources.labels} /></span>}
                   {entry.abstract && <span className="block break-words text-[12px] text-muted">{entry.abstract}</span>}
                 </span>
                 {"score" in entry && entry.score != null && <span className="shrink-0 text-[11px] tabular-nums text-muted">{entry.score.toFixed(3)}</span>}
@@ -598,9 +637,14 @@ function MemoryExplorer({ target, refreshRevision }: { target?: ExplorerTarget; 
       </section>
       <div className="flex min-h-0 min-w-0 flex-col gap-4">
         <section className="app-panel flex min-w-0 flex-1 flex-col gap-3 p-4 lg:min-h-min lg:basis-0">
-          <h2 className="text-[14px] font-semibold">{t("memory.reader")}</h2>
+          <header className="space-y-2">
+            <h2 className="text-[14px] font-semibold">{t("memory.reader")}</h2>
+            {file && <>
+              <p className="break-all font-mono text-[12px] text-muted">{file.uri}</p>
+              <SourceAgentBadges agents={fileAgents} labels={agentSources.labels} showLabel showUnknown />
+            </>}
+          </header>
           {file ? <>
-            <p className="break-all font-mono text-[12px] text-muted">{file.uri}</p>
             <div className="app-segmented w-fit max-w-full shrink-0 overflow-x-auto">
               {(["read", "abstract", "overview"] as const).map((level) => <button key={level} aria-pressed={file.level === level}
                 className={cn("app-segmented-button", file.level === level && "app-segmented-button-active")}
